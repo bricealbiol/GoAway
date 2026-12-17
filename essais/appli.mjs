@@ -1,5 +1,5 @@
 // Utilise l'application installée comme le ferait quelqu'un : ouvrir, analyser, parcourir.
-// Lancé par GitHub sur un vrai Windows : `node essais/appli.mjs target\release\goaway.exe`
+// Lancé par GitHub sur un vrai Windows : `node essais/appli.mjs <goaway.exe> <disque> <minutes>`
 // Le pilotage de la fenêtre (port 9222) est ouvert par un réglage de la machine d'essai, dans
 // .github/workflows/windows.yml. L'application livrée ne l'ouvre jamais d'elle-même.
 import { spawn, spawnSync } from "node:child_process";
@@ -7,10 +7,11 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright-core";
 
-const LIMIT = 25 * 60_000;
+const [exe, letter = "C", minutes = "10"] = process.argv.slice(2);
+const LIMIT = Number(minutes) * 60_000;
 mkdirSync("captures", { recursive: true });
 
-const app = spawn(process.argv[2], { stdio: "inherit" });
+const app = spawn(exe, { stdio: "inherit" });
 let exited = null;
 app.on("exit", (code) => (exited = code));
 app.on("error", (e) => (exited = e.message));
@@ -63,19 +64,21 @@ try {
     print(name, image);
   };
 
-  const start = page.getByRole("button", { name: /Analyser le disque/ });
+  await page.getByLabel("Disque à analyser").selectOption(`${letter}:\\`);
+  const start = page.getByRole("button", { name: `Analyser le disque ${letter}:` });
   await start.waitFor({ timeout: 30_000 });
   await shot("1-accueil");
 
   await start.click();
   const launched = Date.now();
-  await sleep(4000);
+  // Un petit disque est lu avant même qu'on puisse le photographier.
+  await sleep(letter === "C" ? 4000 : 0);
   await shot("2-analyse");
 
   const tab = (name) => page.getByRole("navigation").getByRole("button", { name });
   while (await page.getByRole("progressbar").isVisible()) {
     if (exited !== null) throw new Error(`GoAway s'est fermé pendant l'analyse (${exited})`);
-    if (Date.now() - launched > LIMIT) throw new Error("L'analyse n'est pas finie au bout de 25 minutes.");
+    if (Date.now() - launched > LIMIT) throw new Error(`L'analyse n'est pas finie au bout de ${minutes} minutes.`);
     await sleep(1000);
   }
   console.log(`\nAnalyse terminée en ${Math.round((Date.now() - launched) / 1000)} s.`);
