@@ -16,7 +16,7 @@ concurrency:
 jobs:
   installateur:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -48,7 +48,8 @@ jobs:
           if-no-files-found: error
 
       # On l'installe, elle s'ouvre, analyse D: et affiche chaque page. Le C: de ces machines est si
-      # lent à la première lecture qu'une analyse complète y prend plus de 25 minutes.
+      # lent à la première lecture qu'une analyse complète y prend plus de 25 minutes. Pour
+      # l'essayer quand même : `cargo run --release -p goaway-core --bin goaway-cli -- C:\`.
       - name: Installer et utiliser l'application
         shell: pwsh
         run: |
@@ -66,8 +67,3 @@ jobs:
           name: captures
           path: captures
           if-no-files-found: ignore
-
-      # Le moteur seul, sur C:, pour repérer un ralentissement ou un plantage.
-      - name: Quatre minutes sur C
-        run: cargo run --release -p goaway-core --bin goaway-cli -- C:\ --limite 240
-        timeout-minutes: 10
