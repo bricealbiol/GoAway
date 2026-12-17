@@ -2,7 +2,7 @@
 
 Montre ce qui remplit un disque Windows : jeux, applications, caches, fichiers. Dit ce qui a grossi depuis la dernière fois, et ce qui pourrait partir.
 
-**Cette version analyse seulement. Elle ne supprime rien et n'envoie rien sur Internet.**
+Supprime les fichiers temporaires et les caches choisis, après confirmation. N'envoie rien sur Internet.
 
 ## Installer
 
@@ -18,18 +18,35 @@ Montre ce qui remplit un disque Windows : jeux, applications, caches, fichiers. 
 - **Caches de shaders NVIDIA** : leurs noms n'indiquent pas le jeu. Seuls ceux qui n'ont pas changé depuis 3 mois sont comptés comme récupérables.
 - **OneDrive** : un fichier resté dans le cloud compte pour zéro.
 
+## Ce que le nettoyage supprime
+
+La suppression est **définitive**, sans passer par la corbeille. Elle concerne seulement :
+
+| Cache | Ce qui part |
+| --- | --- |
+| Fichiers temporaires | ni créés ni modifiés depuis 2 jours |
+| Shaders NVIDIA, AMD, Intel et Windows | ni créés ni modifiés depuis 3 mois |
+| Shaders Steam | jeux désinstallés, ou pas lancés depuis 3 mois |
+| Navigateurs, Discord, Slack, VS Code | images et pages en réserve, si le programme est fermé |
+| Rapports de plantage | tous |
+
+Un fichier ouvert par un programme reste en place, et un lien n'est jamais suivi. La corbeille, les vieux téléchargements, Windows.old et Windows Update sont montrés, jamais supprimés.
+
+Tout le code qui supprime est dans `crates/clean`.
+
 ## Ce qui manque encore
 
 - Les applications du Microsoft Store sont comptées dans « Autres programmes ».
 - Les dossiers protégés (points de restauration, autres comptes) sont comptés dans « Windows ».
 - L'analyse rapide, qui lit directement l'index du disque et demande les droits administrateur.
-- Le nettoyage et la désinstallation.
+- La désinstallation complète.
 
 ## Organisation
 
 | Dossier | Rôle |
 | --- | --- |
 | `crates/core` | Moteur d'analyse en Rust, en lecture seule |
+| `crates/clean` | Nettoyage, seul code qui supprime des fichiers |
 | `src-tauri` | Application Windows (Tauri 2) |
 | `ui` | Interface (Svelte et TypeScript) |
 
@@ -41,6 +58,6 @@ Il faut Node 22, Rust et les outils de compilation C++ de Microsoft.
 npm install
 npx tauri dev                 # l'application
 npm run dev                   # l'interface seule, avec des données inventées
-cargo test -p goaway-core     # les tests du moteur
+cargo test -p goaway-core -p goaway-clean   # les tests du moteur
 npm test                      # les tests de l'interface
 ```

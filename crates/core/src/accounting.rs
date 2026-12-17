@@ -179,6 +179,18 @@ fn owner(claims: &[Claim], key: &str, or_same: bool) -> Option<usize> {
     claims.iter().enumerate().filter(|(_, c)| if or_same { inside_or_same(key, &c.key) } else { inside(key, &c.key) }).max_by_key(|(_, c)| c.key.len()).map(|(i, _)| i)
 }
 
+/// Ce qu'un cache ajoute à la carte : seulement ce qui peut partir.
+pub fn cache_item(c: &Cache) -> Item {
+    Item {
+        id: format!("cache:{}", c.id),
+        label: c.name.to_string(),
+        category: if c.safe { Category::Removable } else { Category::Review },
+        bytes: c.removable,
+        detail: Some(c.detail.to_string()),
+        location: c.location.clone(),
+    }
+}
+
 /// Remplit la taille des applications et renvoie la répartition du disque.
 pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache]) -> Vec<Item> {
     let claims: Vec<Claim> = claims(tree, m, apps).into_iter().filter(|c| tree.get(&c.key).is_some()).collect();
@@ -213,16 +225,6 @@ pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache]) -> 
         let category = if idle && bytes >= REVIEW_BYTES { Category::Review } else { c.category };
         add(c.id, c.label, category, bytes, c.detail, c.location);
     }
-    for c in caches {
-        add(
-            format!("cache:{}", c.id),
-            c.name.to_string(),
-            if c.safe { Category::Removable } else { Category::Review },
-            c.removable,
-            Some(c.detail.to_string()),
-            c.location.clone(),
-        );
-    }
     for (name, bytes) in &tree.root_files {
         match name.as_str() {
             "hiberfil.sys" => {
@@ -235,6 +237,8 @@ pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache]) -> 
             _ => add("racine".into(), "Fichiers à la racine".into(), Category::Files, *bytes, None, None),
         }
     }
+
+    items.extend(caches.iter().filter(|c| c.removable > 0).map(cache_item).map(|i| (i.id.clone(), i)));
 
     // Windows est ce qui reste. Mesurer C:\Windows le compterait en double, car
     // beaucoup de ses fichiers ont plusieurs noms pour un seul contenu. Ce reste

@@ -125,7 +125,7 @@
       <div class="end">
         {#if failed}<p role="alert" class="failed">{failed}</p>{/if}
         {#if app.location}<button class="btn" onclick={() => open(app)}>Ouvrir l’emplacement</button>{/if}
-        <p class="muted small">Cette version analyse seulement. La désinstallation arrivera ensuite.</p>
+        <p class="muted small">La désinstallation complète arrivera dans une prochaine version.</p>
       </div>
     {/if}
   </aside>

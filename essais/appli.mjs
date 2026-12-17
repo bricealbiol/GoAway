@@ -3,7 +3,8 @@
 // Le pilotage de la fenêtre (port 9222) est ouvert par un réglage de la machine d'essai, dans
 // .github/workflows/windows.yml. L'application livrée ne l'ouvre jamais d'elle-même.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright-core";
 
@@ -11,7 +12,32 @@ const [exe, letter = "C", minutes = "10"] = process.argv.slice(2);
 const LIMIT = Number(minutes) * 60_000;
 mkdirSync("captures", { recursive: true });
 
-const app = spawn(exe, { stdio: "inherit" });
+// Un faux dossier temporaire sur le disque analysé, pour essayer un vrai nettoyage.
+const TRIAL = `${letter}:\\essai`;
+const TEMP = `${TRIAL}\\Temp`;
+const files = {
+  old: `${TEMP}\\Vieux dossier\\sous-dossier\\a.bin`,
+  oldAlone: `${TEMP}\\vieux.tmp`,
+  recent: `${TEMP}\\neuf.tmp`,
+  open: `${TEMP}\\Ouvert\\b.bin`,
+  kept: `${TEMP}\\À garder\\c.bin`,
+  linked: `${TRIAL}\\Documents\\important.txt`,
+};
+function powershell(script) {
+  const run = spawnSync("pwsh", ["-NoProfile", "-Command", script], { encoding: "utf8" });
+  if (run.status !== 0) throw new Error(`Préparation impossible : ${run.stderr}`);
+}
+for (const [name, path] of Object.entries(files)) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, Buffer.alloc(name === "recent" || name === "linked" ? 1000 : 60 * 1024 * 1024, 1));
+}
+powershell(`
+  New-Item -ItemType Junction -Path '${TEMP}\\lien' -Target '${TRIAL}\\Documents' | Out-Null
+  $old = (Get-Date).AddDays(-30)
+  Get-ChildItem '${TRIAL}' -Recurse | Where-Object Name -notin 'neuf.tmp', 'lien' | ForEach-Object { $_.CreationTime = $old; $_.LastWriteTime = $old }`);
+const held = openSync(files.open, "r");
+
+const app = spawn(exe, { stdio: "inherit", env: { ...process.env, TEMP, TMP: TEMP } });
 let exited = null;
 app.on("exit", (code) => (exited = code));
 app.on("error", (e) => (exited = e.message));
@@ -99,11 +125,31 @@ try {
   await shot("4-applis");
   await tab("Nettoyage").click();
   await shot("5-nettoyage");
+
+  // Nettoyage : un dossier décoché, un fichier ouvert, un fichier récent et un lien doivent rester.
+  await page.getByRole("checkbox", { name: "À garder" }).uncheck();
+  const others = page.locator("h3 input[type=checkbox]");
+  for (let i = 0; i < (await others.count()); i++) {
+    const name = await others.nth(i).evaluate((e) => e.closest("label").innerText);
+    if (!name.startsWith("Fichiers temporaires")) await others.nth(i).uncheck();
+  }
+  await page.getByRole("button", { name: /^Supprimer/ }).click();
+  await page.getByRole("dialog").waitFor({ timeout: 60_000 });
+  await shot("6-confirmation");
+  if (!existsSync(files.old)) throw new Error("Des fichiers sont partis avant la confirmation.");
+  await page.getByRole("button", { name: "Supprimer définitivement" }).click();
+  await page.getByText("Nettoyage terminé").waitFor({ timeout: 60_000 });
+  await shot("7-bilan");
+  const state = Object.fromEntries(Object.entries(files).map(([name, path]) => [name, existsSync(path)]));
+  console.log("\nAprès le nettoyage :", state, "dossier vidé retiré :", !existsSync(`${TEMP}\\Vieux dossier`));
+  const wanted = { old: false, oldAlone: false, recent: true, open: true, kept: true, linked: true };
+  if (JSON.stringify(state) !== JSON.stringify(wanted)) throw new Error("Le nettoyage n'a pas laissé les bons fichiers.");
   if (problems.length) throw new Error(`Erreurs dans la fenêtre :\n${problems.join("\n")}`);
 } catch (e) {
   console.error(e);
   failed = true;
 } finally {
+  closeSync(held);
   if (process.platform === "win32") screen();
   app.kill();
 }

@@ -1,6 +1,6 @@
 // Données inventées, pour travailler l'interface dans un navigateur. Absent de l'application.
 import { DAY, GO } from "./format";
-import type { AppInfo, Cache, Category, Drive, Item, Progress, Report } from "./types";
+import type { AppInfo, Cache, Category, Drive, Item, Outcome, Progress, Report } from "./types";
 
 const now = Math.floor(Date.now() / 1000);
 const params = new URLSearchParams(location.search);
@@ -37,10 +37,12 @@ const caches: Cache[] = [
   cache("shaders-steam", "Caches de shaders Steam", "Triés par jeu", true, [["Citadelle 4", 1.2, true], ["Jeux désinstallés", 0.8, true], ["Rallye Nord", 0.6, false], ["Arène Zéro", 0.4, false]]),
   cache("navigateurs", "Caches des navigateurs", "Images et pages gardées en réserve", true, [["Google Chrome", 1.4, true], ["Firefox", 0.6, true]]),
   cache("caches-applis", "Caches des applications", "Images et fichiers gardés en réserve", true, [["Discord", 3, true]]),
-  cache("windows-update", "Windows Update", "Fichiers d’installation téléchargés", true, [["Téléchargés depuis plus de 14 jours", 4, true]]),
-  cache("temporaires", "Fichiers temporaires", "Laissés par des applications", true, [["Non modifiés depuis 2 jours", 3, true], ["Récents", 1, false]]),
+  cache("windows-update", "Windows Update", "Fichiers d’installation téléchargés", false, [["Téléchargés depuis plus de 14 jours", 0.7, true]]),
+  cache("temporaires", "Fichiers temporaires", "Laissés par des applications", true, [["Non modifiés depuis 2 jours", 7, true], ["Récents", 1, false]]),
   cache("corbeille", "Corbeille", "Fichiers déjà jetés", false, [["Contenu de la corbeille", 1.8, true]]),
 ];
+
+caches.find((c) => c.id === "temporaires")!.biggest = ([["Clips", 4.1], ["Export vidéo", 1.6], ["{3F2504E0-4F89-11D3-9A0C-0305E82C3301}", 0.4]] as const).map(([label, go]) => ({ label, bytes: go * GO, removable: true }));
 
 const it = (id: string, label: string, category: Category, go: number, detail: string | null = null): Item => ({ id, label, category, bytes: go * GO, detail, location: null });
 const folder = (path: string, go: number, category: Category = "apps"): Item => ({ ...it(`sous:${path.toLowerCase()}`, path.split("\\").at(-1)!, category, go, path), location: `C:\\${path}` });
@@ -66,7 +68,7 @@ const report: Report = {
         since: now - 7 * DAY, freeDelta: -11 * GO,
         changes: [
           { id: "app:rallye nord", label: "Rallye Nord", category: "games", delta: 4 * GO },
-          { id: "cache:windows-update", label: "Windows Update", category: "removable", delta: 4 * GO },
+          { id: "cache:temporaires", label: "Fichiers temporaires", category: "removable", delta: 4 * GO },
           { id: "cache:caches-applis", label: "Caches des applications", category: "removable", delta: 3 * GO },
         ],
       },
@@ -79,10 +81,26 @@ export function onProgress(handler: (p: Progress) => void) {
   return () => (listener = () => {});
 }
 
-export async function call(command: string, _args?: Record<string, unknown>): Promise<unknown> {
+export async function call(command: string, args?: Record<string, unknown>): Promise<unknown> {
   if (command === "drives") return [{ path: "C:\\", total: used + free, free }, { path: "D:\\", total: 931 * GO, free: 412 * GO }] satisfies Drive[];
   if (command === "last_report") return params.has("vide") ? null : report;
   if (command === "cancel") stopped = true;
+  if (command === "prepare") return { report, open: params.has("ouverts") ? ["Google Chrome", "Discord"] : [] };
+  if (command === "clean") {
+    const { caches: ids, keep } = args as { caches: string[]; keep: string[] };
+    stopped = false;
+    const gone = (c: Cache) => (ids.includes(c.id) ? c.removable - (c.biggest ?? []).filter((b) => keep.includes(b.label)).reduce((t, b) => t + b.bytes, 0) : 0);
+    const bytes = caches.reduce((t, c) => t + gone(c), 0);
+    const steps = Number(params.get("etapes") ?? 30);
+    let i = 0;
+    for (; i < steps && !stopped; i++) {
+      await new Promise((r) => setTimeout(r, 60));
+      listener({ files: Math.round((48_211 * i) / steps), bytes: (bytes * i) / steps });
+    }
+    const left = caches.map((c) => ({ ...c, removable: c.removable - gone(c), lines: c.lines.filter((l) => !l.removable || !gone(c)), biggest: c.biggest?.filter((b) => keep.includes(b.label)) }));
+    const after = { ...report, free: free + bytes, caches: left.filter((c) => c.removable + c.kept > 0), items: items.filter((x) => !ids.some((id) => x.id === `cache:${id}`)) };
+    return { report: after, outcome: { files: 48_211, bytes, leftFiles: 37, leftBytes: 0.2 * GO, open: params.has("ouverts") ? ["Google Chrome", "Discord"] : [], stopped } satisfies Outcome };
+  }
   if (command === "analyse") {
     if (params.has("erreur")) throw "Impossible de lire ce disque : accès refusé.";
     stopped = false;

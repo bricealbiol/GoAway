@@ -39,6 +39,17 @@ export interface Cache {
   removable: number;
   kept: number;
   lines: Line[];
+  /** Plus gros éléments, quand leur nom aide à décider. Absent des anciens rapports. */
+  biggest?: Line[];
+}
+
+export interface Outcome {
+  files: number;
+  bytes: number;
+  leftFiles: number;
+  leftBytes: number;
+  open: string[];
+  stopped: boolean;
 }
 
 export interface Change {

@@ -1,7 +1,7 @@
 //! Moteur d'analyse de GoAway.
 //!
 //! **Lecture seule.** Ce crate mesure et explique, il ne supprime ni ne modifie
-//! aucun fichier du disque analysé. Le code de suppression vivra ailleurs.
+//! aucun fichier du disque analysé. La suppression est dans le crate `goaway-clean`.
 
 pub mod accounting;
 pub mod apps;
@@ -81,4 +81,24 @@ pub fn analyse(m: &Machine, progress: &Progress, history: Option<&mut History>) 
         caches,
         trend,
     })
+}
+
+/// Met à jour un rapport après un nettoyage, sans relire tout le disque.
+pub fn after_cleaning(report: &mut serde_json::Value, caches: &[Cache], free: u64) -> Option<()> {
+    let bytes = |i: &serde_json::Value| i["bytes"].as_u64().unwrap_or(0);
+    let used = report["total"].as_u64()?.saturating_sub(free);
+    let items = report["items"].as_array_mut()?;
+    items.retain(|i| !i["id"].as_str().is_some_and(|id| id.starts_with("cache:")));
+    for c in caches.iter().filter(|c| c.removable > 0) {
+        items.push(serde_json::to_value(accounting::cache_item(c)).ok()?);
+    }
+    // Comme dans l'analyse, Windows est ce qui reste : la somme reste juste.
+    let others: u64 = items.iter().filter(|i| i["id"] != "windows" && i["id"] != "protege").map(bytes).sum();
+    if let Some(rest) = items.iter_mut().find(|i| i["id"] == "windows" || i["id"] == "protege") {
+        rest["bytes"] = used.saturating_sub(others).into();
+    }
+    items.sort_by_key(|i| std::cmp::Reverse(bytes(i)));
+    report["free"] = free.into();
+    report["caches"] = serde_json::to_value(caches).ok()?;
+    Some(())
 }

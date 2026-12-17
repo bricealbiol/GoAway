@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./lib/api";
-  import type { Drive, Progress, Report } from "./lib/types";
+  import type { Drive, Outcome, Progress, Report } from "./lib/types";
   import Apps from "./components/Apps.svelte";
   import Cleanup from "./components/Cleanup.svelte";
   import Overview from "./components/Overview.svelte";
@@ -14,6 +14,8 @@
   let drives = $state.raw<Drive[]>([]);
   let drive = $state("C:\\");
   let progress = $state.raw<Progress | null>(null);
+  let cleaning = $state.raw<Progress | null>(null);
+  let outcome = $state.raw<Outcome | null>(null);
   let error = $state("");
   let selectedApp = $state("");
 
@@ -23,7 +25,10 @@
     let stop = () => {};
     (async () => {
       // Abonné avant toute analyse, pour ne manquer aucun avancement.
-      stop = await api.onProgress((p) => { if (progress) progress = p; });
+      stop = await api.onProgress((p) => {
+        if (progress) progress = p;
+        else if (cleaning) cleaning = p;
+      });
       const [list, last] = await Promise.all([api.drives(), api.lastReport()]);
       drives = list;
       report = last;
@@ -36,8 +41,9 @@
   });
 
   async function analyse() {
-    if (progress) return;
+    if (progress || cleaning) return;
     error = "";
+    outcome = null;
     progress = { files: 0, bytes: 0 };
     try {
       const r = await api.analyse(drive);
@@ -47,6 +53,20 @@
       error = message(e);
     } finally {
       progress = null;
+    }
+  }
+
+  async function clean(caches: string[], keep: string[]) {
+    if (progress || cleaning) return;
+    outcome = null;
+    cleaning = { files: 0, bytes: 0 };
+    try {
+      const done = await api.clean(caches, keep);
+      report = done.report;
+      outcome = done.outcome;
+      drives = await api.drives();
+    } finally {
+      cleaning = null;
     }
   }
 
@@ -60,7 +80,7 @@
   const info = $derived(drives.find((d) => d.path === drive));
 </script>
 
-<TopBar bind:tab bind:drive {drives} report={current} busy={progress !== null} onanalyse={analyse} />
+<TopBar bind:tab bind:drive {drives} report={current} busy={progress !== null || cleaning !== null} onanalyse={analyse} />
 {#if error}
   <p class="error" role="alert">{error}</p>
 {/if}
@@ -72,7 +92,7 @@
   {:else if tab === "apps"}
     <Apps report={current} bind:selected={selectedApp} />
   {:else}
-    <Cleanup report={current} />
+    <Cleanup report={current} {cleaning} {outcome} onreport={(r) => (report = r)} onclean={clean} oncancel={api.cancel} />
   {/if}
 {/if}
 

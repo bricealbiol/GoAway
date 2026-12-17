@@ -1,0 +1,17 @@
+[package]
+name = "goaway-clean"
+version.workspace = true
+edition.workspace = true
+description = "Nettoyage de GoAway. Seul crate qui supprime des fichiers."
+
+[dependencies]
+goaway-core = { path = "../core" }
+rayon = "1.12"
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"

@@ -1,6 +1,8 @@
 //! Fichiers que les programmes savent recréer, et ce qui mérite un coup d'œil.
 //!
-//! Rien n'est supprimé ici : on mesure, et on dit ce qui pourrait partir.
+//! Rien n'est supprimé ici. [`list`] dit ce qui pourrait partir, [`measure`] en donne la
+//! taille. Le nettoyage (crate `goaway-clean`) part de la même liste : il ne peut donc
+//! pas supprimer autre chose que ce qui est affiché.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,8 +11,8 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::apps::Steam;
-use crate::key::{inside, path_key};
-use crate::list::{Kind, list};
+use crate::key::{inside, inside_or_same, path_key};
+use crate::list::{self, Kind};
 use crate::machine::{Machine, UserFolder};
 
 const DAY: i64 = 86_400;
@@ -42,9 +44,53 @@ pub struct Cache {
     pub removable: u64,
     pub kept: u64,
     pub lines: Vec<Line>,
+    /// Plus gros éléments du dossier, quand leur nom aide à décider.
+    pub biggest: Vec<Line>,
     /// Place récupérable, dossier par dossier. Sert à ne rien compter deux fois.
     #[serde(skip)]
     pub places: Vec<(String, u64)>,
+}
+
+/// Description d'un cache, sans sa taille.
+#[derive(Debug, Clone)]
+pub struct Spec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub detail: &'static str,
+    pub advice: &'static str,
+    /// Faux : à vérifier par l'utilisateur, GoAway ne le supprime jamais lui-même.
+    pub safe: bool,
+    /// Donner les noms des plus gros éléments.
+    pub named: bool,
+    pub parts: Vec<Part>,
+}
+
+/// Dossiers d'un cache qui partent, ou restent, ensemble.
+#[derive(Debug, Clone)]
+pub struct Part {
+    pub label: String,
+    pub dirs: Vec<PathBuf>,
+    /// Seuls partent les fichiers ni créés ni modifiés après cette date.
+    pub limit: i64,
+    /// Nom donné aux fichiers plus récents, qui restent.
+    pub recent: &'static str,
+    /// Vrai : tout reste.
+    pub kept: bool,
+    /// Programme à fermer avant de toucher à ces dossiers.
+    pub exe: Option<&'static str>,
+    /// Éléments à laisser, directement dans ces dossiers.
+    pub skip: Vec<String>,
+}
+
+impl Part {
+    fn whole(label: impl Into<String>, dirs: Vec<PathBuf>) -> Part {
+        Part { label: label.into(), dirs, limit: i64::MAX, recent: "Récents", kept: false, exe: None, skip: vec![] }
+    }
+
+    /// Faut-il laisser cet élément, placé directement dans un des dossiers ?
+    pub fn skips(&self, name: &std::ffi::OsStr) -> bool {
+        self.skip.contains(&name.to_string_lossy().to_lowercase())
+    }
 }
 
 /// Taille d'un dossier, séparée entre vieux fichiers et fichiers récents.
@@ -63,7 +109,7 @@ impl Aged {
 /// Mesure `path`. Sont « vieux » les fichiers ni créés ni modifiés après `limit`.
 pub fn aged(path: &Path, limit: i64) -> Aged {
     let (mut sum, mut dirs) = (Aged::default(), Vec::new());
-    for e in list(path).unwrap_or_default() {
+    for e in list::list(path).unwrap_or_default() {
         match e.kind {
             Kind::Link => {}
             Kind::Dir => dirs.push(path.join(e.name)),
@@ -76,77 +122,8 @@ pub fn aged(path: &Path, limit: i64) -> Aged {
     dirs.par_iter().map(|d| aged(d, limit)).reduce(Aged::default, Aged::add).add(sum)
 }
 
-fn everything(path: &Path) -> u64 {
-    aged(path, i64::MAX).old
-}
-
-struct Builder {
-    cache: Cache,
-    root: String,
-}
-
-impl Builder {
-    fn new(m: &Machine, id: &'static str, name: &'static str, detail: &'static str, advice: &'static str) -> Self {
-        Builder { cache: Cache { id, name, detail, advice, safe: true, location: None, removable: 0, kept: 0, lines: vec![], places: vec![] }, root: path_key(&m.root) }
-    }
-
-    fn needs_check(mut self) -> Self {
-        self.cache.safe = false;
-        self
-    }
-
-    fn on_drive(&self, p: &Path) -> bool {
-        inside(&path_key(p), &self.root)
-    }
-
-    fn line(&mut self, label: impl Into<String>, bytes: u64, removable: bool) {
-        if bytes > 0 {
-            self.cache.lines.push(Line { label: label.into(), bytes, removable });
-            *(if removable { &mut self.cache.removable } else { &mut self.cache.kept }) += bytes;
-        }
-    }
-
-    fn place(&mut self, p: &Path, bytes: u64) {
-        if bytes > 0 {
-            self.cache.location.get_or_insert_with(|| p.to_string_lossy().into_owned());
-            self.cache.places.push((path_key(p), bytes));
-        }
-    }
-
-    /// Une ligne par élément : tout est récupérable.
-    fn whole(mut self, items: Vec<(String, Vec<PathBuf>)>) -> Self {
-        for (label, dirs) in items {
-            let mut sum = 0;
-            for d in dirs.iter().filter(|d| self.on_drive(d)).collect::<Vec<_>>() {
-                let b = everything(d);
-                self.place(d, b);
-                sum += b;
-            }
-            self.line(label, sum, true);
-        }
-        self
-    }
-
-    /// Deux lignes : ce qui est assez vieux, et ce qu'on garde.
-    fn by_age(mut self, dirs: &[PathBuf], now: i64, days: i64, old: &str, recent: &str) -> Self {
-        let mut sum = Aged::default();
-        for d in dirs.iter().filter(|d| self.on_drive(d)).collect::<Vec<_>>() {
-            let a = aged(d, now - days * DAY);
-            self.place(d, a.old);
-            sum = sum.add(a);
-        }
-        self.line(old, sum.old, true);
-        self.line(recent, sum.recent, false);
-        self
-    }
-
-    fn done(self) -> Option<Cache> {
-        (self.cache.removable > 0 || self.cache.kept > 0).then_some(self.cache)
-    }
-}
-
 fn subdirs(p: &Path) -> Vec<PathBuf> {
-    list(p).unwrap_or_default().into_iter().filter(|e| e.kind == Kind::Dir).map(|e| p.join(e.name)).collect()
+    list::list(p).unwrap_or_default().into_iter().filter(|e| e.kind == Kind::Dir).map(|e| p.join(e.name)).collect()
 }
 
 /// Dossiers de cache d'un navigateur fondé sur Chromium, pour tous ses profils.
@@ -166,70 +143,68 @@ fn chromium(user_data: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn browsers(m: &Machine) -> Vec<(String, Vec<PathBuf>)> {
-    let mut out: Vec<(String, Vec<PathBuf>)> = [
-        ("Google Chrome", "Google/Chrome/User Data"),
-        ("Microsoft Edge", "Microsoft/Edge/User Data"),
-        ("Brave", "BraveSoftware/Brave-Browser/User Data"),
-        ("Vivaldi", "Vivaldi/User Data"),
+/// Navigateurs : nom, programme, dossiers de cache.
+fn browsers(m: &Machine) -> Vec<Part> {
+    let chromium = [
+        ("Google Chrome", "chrome.exe", "Google/Chrome/User Data"),
+        ("Microsoft Edge", "msedge.exe", "Microsoft/Edge/User Data"),
+        ("Brave", "brave.exe", "BraveSoftware/Brave-Browser/User Data"),
+        ("Vivaldi", "vivaldi.exe", "Vivaldi/User Data"),
     ]
-    .iter()
-    .map(|(n, p)| (n.to_string(), chromium(&m.local.join(p))))
-    .collect();
-    out.push(("Firefox".into(), subdirs(&m.local.join("Mozilla/Firefox/Profiles")).iter().map(|p| p.join("cache2")).collect()));
-    out.push(("Opera".into(), ["Opera Stable", "Opera GX Stable"].iter().map(|p| m.local.join("Opera Software").join(p).join("Cache")).collect()));
-    out
-}
-
-fn app_caches(m: &Machine) -> Vec<(String, Vec<PathBuf>)> {
-    [("Discord", "discord"), ("Slack", "Slack"), ("Visual Studio Code", "Code")]
-        .iter()
-        .map(|(n, dir)| (n.to_string(), ["Cache", "Code Cache", "GPUCache", "CachedData"].iter().map(|c| m.roaming.join(dir).join(c)).collect()))
+    .map(|(name, exe, dir)| (name, exe, chromium(&m.local.join(dir))));
+    let firefox = subdirs(&m.local.join("Mozilla/Firefox/Profiles")).iter().map(|p| p.join("cache2")).collect();
+    let opera = ["Opera Stable", "Opera GX Stable"].iter().map(|p| m.local.join("Opera Software").join(p).join("Cache")).collect();
+    chromium
+        .into_iter()
+        .chain([("Firefox", "firefox.exe", firefox), ("Opera", "opera.exe", opera)])
+        .map(|(name, exe, dirs)| Part { exe: Some(exe), ..Part::whole(name, dirs) })
         .collect()
 }
 
-fn steam_shaders(m: &Machine, steam: &Steam, mut b: Builder) -> Builder {
+fn app_caches(m: &Machine) -> Vec<Part> {
+    [("Discord", "discord.exe", "discord"), ("Slack", "slack.exe", "Slack"), ("Visual Studio Code", "code.exe", "Code")]
+        .map(|(name, exe, dir)| {
+            let dirs = ["Cache", "Code Cache", "GPUCache", "CachedData"].iter().map(|c| m.roaming.join(dir).join(c)).collect();
+            Part { exe: Some(exe), ..Part::whole(name, dirs) }
+        })
+        .into()
+}
+
+fn steam_shaders(m: &Machine, steam: &Steam) -> Vec<Part> {
     let games: HashMap<u32, _> = steam.games.iter().map(|g| (g.id, g)).collect();
-    let mut gone = 0;
-    let (mut old, mut kept) = (Vec::new(), Vec::new());
-    for lib in &steam.libraries {
-        for dir in subdirs(&Path::new(lib).join("shadercache")) {
-            if !b.on_drive(&dir) {
-                continue;
-            }
-            let Some(id) = dir.file_name().and_then(|n| n.to_str()?.parse::<u32>().ok()) else { continue };
-            let bytes = everything(&dir);
-            match games.get(&id) {
-                // Jeu désinstallé : son cache ne sert plus à rien.
-                None => {
-                    b.place(&dir, bytes);
-                    gone += bytes;
-                }
-                Some(g) if g.last_played.is_some_and(|t| t < m.now - SHADER_DAYS * DAY) => {
-                    b.place(&dir, bytes);
-                    old.push((g.name.clone(), bytes));
-                }
-                Some(g) => kept.push((g.name.clone(), bytes)),
+    let (mut parts, mut gone) = (Vec::new(), Vec::new());
+    for dir in steam.libraries.iter().flat_map(|lib| subdirs(&Path::new(lib).join("shadercache"))) {
+        let Some(id) = dir.file_name().and_then(|n| n.to_str()?.parse::<u32>().ok()) else { continue };
+        match games.get(&id) {
+            // Jeu désinstallé : son cache ne sert plus à rien.
+            None => gone.push(dir),
+            Some(g) => {
+                let abandoned = g.last_played.is_some_and(|t| t < m.now - SHADER_DAYS * DAY);
+                parts.push(Part { kept: !abandoned, ..Part::whole(&g.name, vec![dir]) });
             }
         }
     }
-    for list in [&mut old, &mut kept] {
-        list.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
-    }
-    for (n, v) in old {
-        b.line(n, v, true);
-    }
-    b.line("Jeux désinstallés", gone, true);
-    for (n, v) in kept {
-        b.line(n, v, false);
-    }
-    b
+    parts.push(Part::whole("Jeux désinstallés", gone));
+    parts
 }
 
-pub fn measure(m: &Machine, steam: &Steam) -> Vec<Cache> {
+/// Le dossier temporaire se règle dans Windows, et rien n'empêche d'y mettre « C:\ ». On
+/// n'y touche que s'il porte un nom de dossier temporaire et ne contient rien d'important.
+fn plain_temp(m: &Machine) -> bool {
+    let temp = path_key(&m.temp);
+    let precious = [&m.root, &m.windows, &m.users, &m.profile, &m.local, &m.local_low, &m.roaming, &m.program_data];
+    let precious = precious.into_iter().chain(&m.program_files).chain(m.folders.iter().map(|(_, p)| p));
+    temp.split('/').skip(1).any(|part| part == "temp" || part == "tmp") && !precious.map(|p| path_key(p)).any(|p| inside_or_same(&p, &temp))
+}
+
+/// Ce que GoAway sait nettoyer sur ce PC.
+pub fn list(m: &Machine, steam: &Steam) -> Vec<Spec> {
+    let spec = |id, name, detail, advice, parts| Spec { id, name, detail, advice, safe: true, named: false, parts };
+    let by_age = |dirs: Vec<PathBuf>, days: i64, old: &str, recent| Part { limit: m.now - days * DAY, recent, ..Part::whole(old, dirs) };
     let shader_advice = "Recréés au prochain lancement du jeu, avec de possibles saccades pendant les premières minutes.";
-    let nvidia = [m.local.join("NVIDIA/DXCache"), m.local.join("NVIDIA/GLCache"), m.local_low.join("NVIDIA/PerDriverVersion/DXCache")];
-    let other = [
+    let (old_shader, new_shader) = ("Non modifiés depuis 3 mois", "Modifiés récemment");
+    let nvidia = vec![m.local.join("NVIDIA/DXCache"), m.local.join("NVIDIA/GLCache"), m.local_low.join("NVIDIA/PerDriverVersion/DXCache")];
+    let other = vec![
         m.local.join("D3DSCache"),
         m.local.join("AMD/DxCache"),
         m.local.join("AMD/DxcCache"),
@@ -238,69 +213,135 @@ pub fn measure(m: &Machine, steam: &Steam) -> Vec<Cache> {
         m.local_low.join("Intel/ShaderCache"),
     ];
     let downloads: Vec<PathBuf> = m.folders.iter().filter(|(k, _)| *k == UserFolder::Downloads).map(|(_, p)| p.clone()).collect();
-    let (old_shader, new_shader) = ("Non modifiés depuis 3 mois", "Modifiés récemment");
+    let temp_key = path_key(&m.temp);
+    // Un programme lancé depuis le dossier temporaire : on laisse tout son dossier.
+    let busy = m.running.iter().filter(|r| inside(r, &temp_key)).filter_map(|r| r[temp_key.len() + 1..].split('/').next()).map(str::to_string).collect();
 
-    vec![
-        Builder::new(
-            m,
+    let mut all = vec![
+        spec(
             "shaders-nvidia",
             "Caches de shaders NVIDIA",
             "Triés par date",
             "Le nom des fichiers n’indique pas le jeu concerné : seuls les plus anciens sont proposés. Ils sont recréés si le jeu est relancé.",
-        )
-        .by_age(&nvidia, m.now, SHADER_DAYS, old_shader, new_shader)
-        .done(),
-        steam_shaders(m, steam, Builder::new(m, "shaders-steam", "Caches de shaders Steam", "Triés par jeu", shader_advice)).done(),
-        Builder::new(m, "shaders-autres", "Autres caches de shaders", "Windows, AMD et Intel", shader_advice).by_age(&other, m.now, SHADER_DAYS, old_shader, new_shader).done(),
-        Builder::new(m, "navigateurs", "Caches des navigateurs", "Images et pages gardées en réserve", "Les mots de passe, l’historique et les onglets ne sont pas concernés.")
-            .whole(browsers(m))
-            .done(),
-        Builder::new(m, "caches-applis", "Caches des applications", "Images et fichiers gardés en réserve", "Les comptes et les messages ne sont pas concernés.")
-            .whole(app_caches(m))
-            .done(),
-        Builder::new(
-            m,
-            "windows-update",
-            "Windows Update",
-            "Fichiers d’installation téléchargés",
-            "Windows les télécharge de nouveau s’il en a besoin. Ceux des 14 derniers jours sont conservés.",
-        )
-        .by_age(&[m.windows.join("SoftwareDistribution/Download")], m.now, UPDATE_DAYS, "Téléchargés depuis plus de 14 jours", "Récents")
-        .done(),
-        Builder::new(
-            m,
-            "temporaires",
-            "Fichiers temporaires",
-            "Laissés par des applications",
-            "Ceux des deux derniers jours sont conservés, car une installation peut encore s’en servir.",
-        )
-        .by_age(&[m.temp.clone(), m.windows.join("Temp")], m.now, TEMP_DAYS, "Non modifiés depuis 2 jours", "Récents")
-        .done(),
-        Builder::new(m, "plantages", "Rapports de plantage", "Enregistrés quand une application se ferme mal", "Utiles seulement pour chercher la cause d’un plantage.")
-            .whole(vec![("Rapports de plantage".into(), vec![m.local.join("CrashDumps")])])
-            .done(),
-        Builder::new(m, "corbeille", "Corbeille", "Fichiers déjà jetés", "À vérifier : une fois la corbeille vidée, ces fichiers ne sont plus récupérables.")
-            .needs_check()
-            .whole(vec![("Contenu de la corbeille".into(), vec![m.root.join("$Recycle.Bin")])])
-            .done(),
-        Builder::new(
-            m,
-            "windows-old",
-            "Ancienne version de Windows",
-            "Dossier Windows.old",
-            "Permet de revenir à la version précédente de Windows. À garder si la dernière mise à jour pose problème.",
-        )
-        .needs_check()
-        .whole(vec![("Windows.old".into(), vec![m.root.join("Windows.old")])])
-        .done(),
-        Builder::new(m, "telechargements", "Vieux téléchargements", "Dossier Téléchargements", "Ce sont des fichiers personnels : à trier à la main.")
-            .needs_check()
-            .by_age(&downloads, m.now, DOWNLOAD_DAYS, "Plus de 6 mois", "Moins de 6 mois")
-            .done(),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+            vec![by_age(nvidia, SHADER_DAYS, old_shader, new_shader)],
+        ),
+        spec("shaders-steam", "Caches de shaders Steam", "Triés par jeu", shader_advice, steam_shaders(m, steam)),
+        spec("shaders-autres", "Autres caches de shaders", "Windows, AMD et Intel", shader_advice, vec![by_age(other, SHADER_DAYS, old_shader, new_shader)]),
+        spec("navigateurs", "Caches des navigateurs", "Images et pages gardées en réserve", "Les mots de passe, l’historique et les onglets ne sont pas concernés.", browsers(m)),
+        spec("caches-applis", "Caches des applications", "Images et fichiers gardés en réserve", "Les comptes et les messages ne sont pas concernés.", app_caches(m)),
+        Spec {
+            named: true,
+            ..spec(
+                "temporaires",
+                "Fichiers temporaires",
+                "Laissés par des applications",
+                "Ceux des deux derniers jours sont conservés, car une installation peut encore s’en servir.",
+                vec![Part { skip: busy, ..by_age(if plain_temp(m) { vec![m.temp.clone()] } else { vec![] }, TEMP_DAYS, "Non modifiés depuis 2 jours", "Récents") }],
+            )
+        },
+        spec(
+            "plantages",
+            "Rapports de plantage",
+            "Enregistrés quand une application se ferme mal",
+            "Utiles seulement pour chercher la cause d’un plantage.",
+            vec![Part::whole("Rapports de plantage", vec![m.local.join("CrashDumps")])],
+        ),
+    ];
+    // À vérifier : GoAway montre leur taille, mais ne les supprime pas.
+    all.extend(
+        [
+            spec(
+                "windows-update",
+                "Windows Update",
+                "Fichiers d’installation téléchargés",
+                "Windows demande les droits administrateur pour ce dossier. Pour le vider : Paramètres, Système, Stockage, Fichiers temporaires.",
+                vec![by_age(vec![m.windows.join("SoftwareDistribution/Download")], UPDATE_DAYS, "Téléchargés depuis plus de 14 jours", "Récents")],
+            ),
+            spec(
+                "corbeille",
+                "Corbeille",
+                "Fichiers déjà jetés",
+                "À vérifier : une fois la corbeille vidée, ces fichiers ne sont plus récupérables.",
+                vec![Part::whole("Contenu de la corbeille", vec![m.root.join("$Recycle.Bin")])],
+            ),
+            spec(
+                "windows-old",
+                "Ancienne version de Windows",
+                "Dossier Windows.old",
+                "Permet de revenir à la version précédente de Windows. À garder si la dernière mise à jour pose problème.",
+                vec![Part::whole("Windows.old", vec![m.root.join("Windows.old")])],
+            ),
+            spec(
+                "telechargements",
+                "Vieux téléchargements",
+                "Dossier Téléchargements",
+                "Ce sont des fichiers personnels : à trier à la main.",
+                vec![by_age(downloads, DOWNLOAD_DAYS, "Plus de 6 mois", "Moins de 6 mois")],
+            ),
+        ]
+        .map(|s| Spec { safe: false, ..s }),
+    );
+
+    // Seulement ce qui existe sur le disque analysé. Un dossier déplacé ailleurs par une
+    // jonction n'y est plus.
+    let root = path_key(&m.root);
+    let here = |p: &PathBuf| inside(&path_key(p), &root) && p.symlink_metadata().is_ok_and(|d| d.is_dir());
+    for part in all.iter_mut().flat_map(|s| &mut s.parts) {
+        part.dirs.retain(here);
+    }
+    all
+}
+
+/// Taille de chaque cache présent sur le disque.
+pub fn measure(m: &Machine, steam: &Steam) -> Vec<Cache> {
+    list(m, steam).into_iter().map(size_of).filter(|c| c.removable > 0 || c.kept > 0).collect()
+}
+
+/// Nombre de gros éléments nommés, et taille à partir de laquelle ils comptent.
+const NAMED: usize = 8;
+const NAMED_BYTES: u64 = 50 * 1024 * 1024;
+
+fn size_of(s: Spec) -> Cache {
+    let mut c =
+        Cache { id: s.id, name: s.name, detail: s.detail, advice: s.advice, safe: s.safe, location: None, removable: 0, kept: 0, lines: vec![], biggest: vec![], places: vec![] };
+    for part in &s.parts {
+        let mut sum = Aged::default();
+        for dir in &part.dirs {
+            let mut here = Aged::default();
+            for e in list::list(dir).unwrap_or_default() {
+                let all = match e.kind {
+                    Kind::Link => continue,
+                    Kind::Dir => aged(&dir.join(&e.name), part.limit),
+                    Kind::File if e.newest.is_some_and(|t| t <= part.limit) => Aged { old: e.size, recent: 0 },
+                    Kind::File => Aged { old: 0, recent: e.size },
+                };
+                let stays = part.kept || part.skips(&e.name);
+                let a = if stays { Aged { old: 0, recent: all.old + all.recent } } else { all };
+                if s.named && a.old >= NAMED_BYTES {
+                    c.biggest.push(Line { label: e.name.to_string_lossy().into_owned(), bytes: a.old, removable: true });
+                }
+                here = here.add(a);
+            }
+            if here.old > 0 {
+                c.places.push((path_key(dir), here.old));
+            }
+            if here.old + here.recent > 0 {
+                c.location.get_or_insert_with(|| dir.to_string_lossy().into_owned());
+            }
+            sum = sum.add(here);
+        }
+        for (label, bytes, removable) in [(part.label.as_str(), sum.old, true), (if part.kept { &part.label } else { part.recent }, sum.recent, false)] {
+            if bytes > 0 {
+                c.lines.push(Line { label: label.to_string(), bytes, removable });
+                *(if removable { &mut c.removable } else { &mut c.kept }) += bytes;
+            }
+        }
+    }
+    // Ce qui part d'abord, puis du plus gros au plus petit.
+    c.lines.sort_by_key(|l| (!l.removable, std::cmp::Reverse(l.bytes)));
+    c.biggest.sort_by_key(|l| std::cmp::Reverse(l.bytes));
+    c.biggest.truncate(NAMED);
+    c
 }
 
 #[cfg(test)]
@@ -382,7 +423,7 @@ mod tests {
         assert_eq!((c.removable, c.kept), (90, 60));
         assert_eq!(
             c.lines.iter().map(|l| (l.label.as_str(), l.removable)).collect::<Vec<_>>(),
-            vec![("Abandonné", true), ("Jeux désinstallés", true), ("Jamais lancé", false), ("En cours", false)]
+            vec![("Jeux désinstallés", true), ("Abandonné", true), ("Jamais lancé", false), ("En cours", false)]
         );
     }
 
@@ -393,5 +434,35 @@ mod tests {
         file(&t.path().join("$Recycle.Bin/S-1-5/x"), 5);
         let c = measure(&m, &Steam::default());
         assert_eq!((c[0].id, c[0].safe), ("corbeille", false));
+    }
+
+    #[test]
+    fn un_programme_lance_depuis_le_dossier_temporaire_est_laisse() {
+        let t = tempfile::tempdir().unwrap();
+        let mut m = machine(t.path());
+        let size = 60 * 1024 * 1024;
+        for p in ["Portable/appli.exe", "Export vidéo/a.mov", "petit.tmp"] {
+            file(&m.temp.join(p), if p == "petit.tmp" { 10 } else { size });
+        }
+        m.now += 10 * DAY;
+        m.running = vec![path_key(&m.temp.join("Portable/appli.exe"))];
+        let c = measure(&m, &Steam::default()).into_iter().find(|c| c.id == "temporaires").unwrap();
+        assert_eq!((c.removable, c.kept), (size as u64 + 10, size as u64));
+        assert_eq!(c.biggest.iter().map(|l| l.label.as_str()).collect::<Vec<_>>(), vec!["Export vidéo"]);
+    }
+
+    #[test]
+    fn un_dossier_temporaire_mal_regle_est_ignore() {
+        // Les tests tournent eux-mêmes dans un dossier temporaire : on décrit un PC inventé.
+        let mut m = machine(Path::new("C:/"));
+        m.users = "C:/Users".into();
+        m.profile = "C:/Users/lea".into();
+        m.folders = vec![(UserFolder::Documents, "D:/Temp/Documents".into())];
+        for (temp, ok) in
+            [("C:/Users/lea/AppData/Local/Temp", true), ("C:/Temp", true), ("D:/tmp/2", true), ("C:/", false), ("C:/Users/lea", false), ("C:/Travail", false), ("D:/Temp", false)]
+        {
+            m.temp = temp.into();
+            assert_eq!(plain_temp(&m), ok, "{temp}");
+        }
     }
 }
