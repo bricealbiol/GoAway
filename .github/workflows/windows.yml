@@ -47,15 +47,18 @@ jobs:
           path: target/release/bundle/nsis/*.exe
           if-no-files-found: error
 
-      # L'appli s'ouvre, analyse D: et affiche chaque page. Le C: de ces machines est si
+      # On l'installe, elle s'ouvre, analyse D: et affiche chaque page. Le C: de ces machines est si
       # lent à la première lecture qu'une analyse complète y prend plus de 25 minutes.
-      - name: Utiliser l'application
+      - name: Installer et utiliser l'application
         shell: pwsh
         run: |
           $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           New-Item $key -Force | Out-Null
           New-ItemProperty $key -Name goaway.exe -Value '--remote-debugging-port=9222' | Out-Null
-          node essais/appli.mjs target\release\goaway.exe D 10
+          $setup = Get-Item target\release\bundle\nsis\*.exe
+          Start-Process $setup /S -Wait
+          $installed = "$env:LOCALAPPDATA\GoAway\goaway.exe"
+          node essais/appli.mjs $installed D 10
           exit $LASTEXITCODE
         timeout-minutes: 15
       - uses: actions/upload-artifact@v7
