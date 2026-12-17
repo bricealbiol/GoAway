@@ -1,23 +1,48 @@
+<script lang="ts" module>
+  import type { Category } from "../lib/types";
+
+  /** Catégories masquées. Gardé d'un onglet à l'autre. */
+  const hidden = $state<Partial<Record<Category | "free", boolean>>>({});
+</script>
+
 <script lang="ts">
   import { ago, isLow, shortDate, signed, size } from "../lib/format";
-  import { reveal } from "../lib/api";
   import type { Tile } from "../lib/treemap";
-  import type { Category, Report } from "../lib/types";
+  import type { AppInfo, Item, Report } from "../lib/types";
+  import AppPanel from "./AppPanel.svelte";
+  import FolderPanel from "./FolderPanel.svelte";
   import Sparkline from "./Sparkline.svelte";
   import Treemap, { colors } from "./Treemap.svelte";
 
-  let { report, onapp, oncleanup }: { report: Report; onapp: (id: string) => void; oncleanup: () => void } = $props();
+  interface Props {
+    report: Report;
+    onapp: (id: string) => void;
+    oncleanup: () => void;
+    onuninstall: (app: AppInfo) => void;
+    ondiscard: (item: Item) => void;
+  }
+  let { report, onapp, oncleanup, onuninstall, ondiscard }: Props = $props();
 
   let hovered = $state.raw<Tile | null>(null);
-  let error = $state("");
+  /** Bloc ouvert dans le panneau de droite, et la liste d'où l'on vient. */
+  let picked = $state("");
+  let group = $state.raw<{ title: string; ids: string[] } | null>(null);
 
   const of = (c: Category) => report.items.filter((i) => i.category === c);
   const sum = (c: Category) => of(c).reduce((t, i) => t + i.bytes, 0);
   const removable = $derived(sum("removable"));
   const review = $derived(sum("review"));
   const legend = $derived(
-    (["windows", "games", "apps", "files", "review", "removable"] as const).map((c) => ({ c, bytes: sum(c) })).filter((l) => l.bytes > 0),
+    (["windows", "games", "apps", "files", "review", "removable", "free"] as const).map((c) => ({ c, bytes: c === "free" ? report.free : sum(c) })).filter((l) => l.bytes > 0),
   );
+  const shown = $derived(legend.filter((l) => !hidden[l.c]));
+  const filtered = $derived(shown.length < legend.length);
+  const items = $derived(report.items.filter((i) => !hidden[i.category]));
+
+  function only(c: Category | "free") {
+    const alone = shown.length === 1 && shown[0]?.c === c;
+    for (const l of legend) hidden[l.c] = !alone && l.c !== c;
+  }
 
   const percent = (b: number) => {
     const p = (b / report.total) * 100;
@@ -33,11 +58,27 @@
   });
 
   function open(t: Tile) {
-    error = "";
-    if (t.id.startsWith("app:")) onapp(t.id.slice(4));
-    else if (t.id.startsWith("cache:")) oncleanup();
-    else reveal("item", t.id).catch((e) => (error = String(e)));
+    if (t.merged.length) {
+      picked = "";
+      group = { title: `${t.merged.length} autres`, ids: t.merged.map((i) => i.id) };
+    } else {
+      group = null;
+      pick(t.id);
+    }
   }
+  function pick(id: string) {
+    if (id.startsWith("cache:")) oncleanup();
+    else picked = id;
+  }
+  function back() {
+    if (picked) picked = "";
+    else group = null;
+    if (!group) picked = "";
+  }
+
+  const item = $derived(report.items.find((i) => i.id === picked));
+  const app = $derived(picked.startsWith("app:") ? report.apps.find((a) => `app:${a.id}` === picked) : undefined);
+  const members = $derived(group ? report.items.filter((i) => group!.ids.includes(i.id)).sort((a, b) => b.bytes - a.bytes) : []);
 
   const toReview = $derived(
     of("review").map((i) => {
@@ -56,16 +97,35 @@
       </div>
       <span class="readout muted num" title={hovered?.detail}>{readout}</span>
     </div>
-    {#if error}<p class="problem" role="alert">{error}</p>{/if}
-    <Treemap {report} bind:hovered onopen={open} />
-    <ul class="legend num">
+    {#if shown.length}
+      <Treemap {items} free={hidden.free ? 0 : report.free} bind:hovered onopen={open} />
+    {:else}
+      <p class="muted nothing">Tout est masqué. Cochez une catégorie ci-dessous pour la voir.</p>
+    {/if}
+    <ul class="legend num" aria-label="Catégories affichées">
       {#each legend as l (l.c)}
-        <li><span style:background={colors[l.c].bg}></span>{colors[l.c].name} <b>{size(l.bytes)}</b></li>
+        {@const c = colors[l.c]}
+        <li class:off={hidden[l.c]}>
+          <input type="checkbox" aria-label="Afficher {c.name}" checked={!hidden[l.c]} onchange={(e) => (hidden[l.c] = !e.currentTarget.checked)} style:--color={c.bg} style:--tick={c.fg} class:outline={l.c === "free"} />
+          <button title={shown.length === 1 && shown[0]?.c === l.c ? "Tout afficher" : `Ne voir que : ${c.name}`} onclick={() => only(l.c)}>{c.name}</button>
+          <b>{size(l.bytes)}</b>
+        </li>
       {/each}
-      <li><span class="outline"></span>Libre <b>{size(report.free)}</b></li>
+      {#if filtered}<li><button class="link" onclick={() => legend.forEach((l) => (hidden[l.c] = false))}>Tout afficher</button></li>{/if}
     </ul>
   </main>
   <aside>
+    {#if item || app || group}
+      <button class="link back" onclick={back}>{picked && group ? `Retour aux ${group.title}` : "Retour au résumé"}</button>
+    {/if}
+    {#if app}
+      <AppPanel {app} {report} {onuninstall} />
+    {:else if item}
+      <FolderPanel {item} {report} onapp={(id) => (picked = `app:${id}`)} {ondiscard} />
+    {:else if group}
+      <h2 class="members">{group.title}</h2>
+      {#each members as i (i.id)}<div class="row"><button class="pick" title={i.detail} onclick={() => pick(i.id)}>{i.label}</button><span class="num">{size(i.bytes)}</span></div>{/each}
+    {:else}
     <h2>Récupérable sans risque</h2>
     <p class="hero total">{size(removable)}</p>
     {#each report.caches.filter((c) => c.safe && c.removable > 0).sort((a, b) => b.removable - a.removable).slice(0, 4) as c (c.id)}
@@ -96,6 +156,7 @@
     {:else}
       <p class="muted">C’est la première analyse. À la prochaine, GoAway dira ce qui a pris de la place entre les deux.</p>
     {/if}
+    {/if}
   </aside>
 </div>
 
@@ -106,10 +167,20 @@
   .free .hero { margin-right: 6px; }
   .low { color: var(--alert); }
   .readout { text-align: right; min-height: 20px; max-width: 60%; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .problem { margin-bottom: 8px; color: var(--alert); }
+  .nothing { flex: 1; display: grid; place-items: center; min-height: 360px; border: 1px solid var(--line); border-radius: 3px; }
+  .back { align-self: flex-start; margin-bottom: 12px; padding-top: 0; }
+  .members { margin-bottom: 8px; }
+  .pick { flex: 1; min-width: 0; padding: 8px 0; border: 0; background: none; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pick:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 14px; list-style: none; }
-  .legend li { display: flex; align-items: center; gap: 8px; }
-  .legend span, .dot { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+  .legend li { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+  .legend input { appearance: none; width: 16px; height: 16px; margin: 0; flex: none; border-radius: 3px; background: var(--color); cursor: pointer; display: grid; place-items: center; }
+  .legend input:checked::after { content: ""; width: 4px; height: 8px; margin-top: -2px; border: solid var(--tick); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .legend input:not(:checked) { background: #fff; box-shadow: inset 0 0 0 1.5px #8a979e; }
+  .legend li > button:not(.link) { padding: 2px 0; border: 0; background: none; }
+  .legend li > button:not(.link):hover { text-decoration: underline; text-underline-offset: 2px; }
+  .off, .off b { color: var(--muted); }
+  .dot { width: 10px; height: 10px; border-radius: 2px; flex: none; }
   .legend b { font-weight: 400; color: var(--muted); }
   .outline { box-shadow: inset 0 0 0 1px #8a979e; }
   .total { margin: 4px 0 12px; }

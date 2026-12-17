@@ -1,13 +1,22 @@
-//! Nettoyage : **le seul code de GoAway qui supprime des fichiers**, et définitivement.
+//! **Le seul code de GoAway qui supprime des fichiers.** Les caches partent
+//! définitivement ; les restes d'une application ([`uninstall`]) vont à la corbeille.
 //!
-//! Ce qui le protège :
+//! Ce qui protège le nettoyage :
 //! - il ne reçoit jamais de chemin, seulement des noms de caches. Les dossiers viennent de
 //!   [`goaway_core::caches::list`], la même liste que celle affichée ;
 //! - chaque dossier passe en plus par [`allowed`], écrit à part exprès ;
 //! - la date de chaque fichier est revérifiée au moment de le supprimer ;
 //! - un fichier ouvert par un programme est laissé, et un lien n'est jamais suivi.
 
+mod bin;
+#[cfg(windows)]
+pub mod launch;
+#[cfg(windows)]
+mod registry;
 mod remove;
+#[cfg(windows)]
+mod shell;
+pub mod uninstall;
 
 use std::ffi::OsStr;
 use std::path::Path;

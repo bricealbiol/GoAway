@@ -1,6 +1,6 @@
 // Données inventées, pour travailler l'interface dans un navigateur. Absent de l'application.
 import { DAY, GO } from "./format";
-import type { AppInfo, Cache, Category, Drive, Item, Outcome, Progress, Report } from "./types";
+import type { AppInfo, Cache, Category, Drive, Item, Leftover, Outcome, Progress, Removed, Report } from "./types";
 
 const now = Math.floor(Date.now() / 1000);
 const params = new URLSearchParams(location.search);
@@ -9,6 +9,7 @@ const app = (name: string, kind: AppInfo["kind"], go: number, days: number | nul
   id: name.toLowerCase(), name, kind, publisher: kind === "game" ? null : "Éditeur", location: dir, bytes: go * GO,
   sizeFrom: name === "Montage vidéo" ? "declared" : "measured", lastUsed: days === null ? null : now - days * DAY,
   useFrom: days === null ? "unknown" : kind === "game" ? "steam" : days === 0 ? "running" : "windows",
+  way: kind === "game" ? "steam" : name === "Messagerie" ? "none" : "windows",
 });
 const steam = (n: string) => `C:\\Program Files (x86)\\Steam\\steamapps\\common\\${n}`;
 
@@ -52,7 +53,7 @@ const items: Item[] = [
   it("windows", "Windows", "windows", 22, "Système, points de restauration et dossiers protégés"),
   it("veille", "Veille prolongée", "windows", 6.4), it("memoire-virtuelle", "Mémoire virtuelle", "windows", 4.5),
   it("dossier:videos", "Vidéos", "files", 15), it("dossier:images", "Images", "files", 9), it("dossier:documents", "Documents", "files", 4), it("compte", "Autres fichiers du compte", "files", 2.3),
-  folder("AppData\\Local\\Clips", 2.9), folder("AppData\\Roaming\\Studio", 1.8), folder("ProgramData\\Pilotes", 0.7),
+  { ...folder("AppData\\Local\\Vieux jeu", 2.9), orphan: true }, { ...folder("AppData\\Roaming\\Discord", 1.8), app: "discord" }, folder("ProgramData\\Pilotes", 0.7),
   it("donnees-applis", "Données des applications", "apps", 0.8), it("autres-programmes", "Autres programmes", "apps", 2.1), it("donnees-communes", "Données communes", "apps", 1.1),
 ];
 const used = items.reduce((t, i) => t + i.bytes, 0);
@@ -74,6 +75,24 @@ const report: Report = {
       },
 };
 
+const leftovers: Leftover[] = [
+  { id: 0, path: "C:\\Users\\lea\\AppData\\Roaming\\Discord\\app", bytes: 1.4 * GO, sure: true, why: "Données de l’application" },
+  { id: 1, path: "C:\\Users\\lea\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Discord.lnk", bytes: 2000, sure: true, why: "Raccourci" },
+  { id: 2, path: "HKEY_CURRENT_USER\\Software\\Discord", bytes: 0, sure: true, why: "Réglages dans le registre" },
+  { id: 3, path: "C:\\Users\\lea\\AppData\\Roaming\\Discord\\UserData", bytes: 0.4 * GO, sure: false, why: "Contient sans doute des sauvegardes ou des réglages" },
+];
+let removing = "";
+let asked = 0;
+function removed(id: string, bytes: number, ids: number[]): Removed {
+  const without = (i: Item) => i.id !== id && i.id !== `app:${id}` && i.app !== id;
+  const gone = items.filter((i) => !without(i)).reduce((t, i) => t + i.bytes, 0);
+  return {
+    report: { ...report, free: free + gone, items: items.filter(without), apps: apps.filter((a) => a.id !== id) },
+    freed: bytes,
+    binned: { bytes: leftovers.filter((l) => ids.includes(l.id)).reduce((t, l) => t + l.bytes, 0), count: ids.length, failed: [] },
+  };
+}
+
 let listener: (p: Progress) => void = () => {};
 let stopped = false;
 export function onProgress(handler: (p: Progress) => void) {
@@ -85,6 +104,15 @@ export async function call(command: string, args?: Record<string, unknown>): Pro
   if (command === "drives") return [{ path: "C:\\", total: used + free, free }, { path: "D:\\", total: 931 * GO, free: 412 * GO }] satisfies Drive[];
   if (command === "last_report") return params.has("vide") ? null : report;
   if (command === "cancel") stopped = true;
+  if (command === "uninstall") {
+    if (params.has("refus")) throw "Désinstallation annulée.";
+    removing = (args as { id: string }).id;
+    asked = 0;
+  }
+  if (command === "uninstall_state") return { installed: params.has("bloque") || ++asked < 2, running: !params.has("bloque") && asked < 2 };
+  if (command === "find_leftovers") return params.has("propre") ? [] : leftovers;
+  if (command === "finish_uninstall") return removed(removing, 0.9 * GO, (args as { ids: number[] }).ids);
+  if (command === "discard_folder") return removed((args as { id: string }).id, 0, [0]);
   if (command === "prepare") return { report, open: params.has("ouverts") ? ["Google Chrome", "Discord"] : [] };
   if (command === "clean") {
     const { caches: ids, keep } = args as { caches: string[]; keep: string[] };

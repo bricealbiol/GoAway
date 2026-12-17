@@ -7,8 +7,9 @@ use serde::Serialize;
 
 use crate::apps::{App, Kind, SizeFrom};
 use crate::caches::Cache;
-use crate::key::{inside, inside_or_same, last, path_key};
+use crate::key::{inside, inside_or_same, last, parent, path_key};
 use crate::machine::{Machine, UserFolder};
+use crate::names::{self, Names};
 use crate::scan::{Dir, Tree};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -35,6 +36,10 @@ pub struct Item {
     pub detail: Option<String>,
     /// Dossier à ouvrir dans l'Explorateur, s'il y en a un seul.
     pub location: Option<String>,
+    /// Application installée à qui ce dossier semble appartenir.
+    pub app: Option<String>,
+    /// Dossier de données sans application connue : sans doute un reste.
+    pub orphan: bool,
 }
 
 /// Une application inutilisée depuis 6 mois mérite un coup d'œil…
@@ -188,6 +193,23 @@ pub fn cache_item(c: &Cache) -> Item {
         bytes: c.removable,
         detail: Some(c.detail.to_string()),
         location: c.location.clone(),
+        app: None,
+        orphan: false,
+    }
+}
+
+/// Un dossier de données dont aucune application installée n'est propriétaire peut être
+/// jeté. Seulement dans les dossiers faits pour cela, et jamais un dossier partagé.
+fn find_owners(items: &mut BTreeMap<String, Item>, m: &Machine, apps: &[App]) {
+    let data = [&m.local, &m.local_low, &m.roaming, &m.program_data, &m.local.join("Programs")].map(|p| path_key(p));
+    for (id, item) in items.iter_mut() {
+        let Some(key) = id.strip_prefix("sous:") else { continue };
+        let Some(name) = item.location.as_deref().map(|l| l.rsplit(['\\', '/']).next().unwrap_or(l).to_string()) else { continue };
+        item.app = names::owner(apps, key, &name).map(|a| a.id.clone());
+        let place = parent(key).is_some_and(|p| data.iter().any(|d| d == p));
+        let publisher = apps.iter().any(|a| Names::of(a).is_publisher(&name));
+        let busy = m.running.iter().any(|r| inside(r, key));
+        item.orphan = place && item.app.is_none() && !publisher && !busy && !names::shared(&name);
     }
 }
 
@@ -217,7 +239,7 @@ pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache]) -> 
     let mut items: BTreeMap<String, Item> = BTreeMap::new();
     let mut add = |id: String, label: String, category, bytes: u64, detail: Option<String>, location: Option<String>| {
         if bytes > 0 {
-            items.entry(id.clone()).and_modify(|i| i.bytes += bytes).or_insert(Item { id, label, category, bytes, detail, location });
+            items.entry(id.clone()).and_modify(|i| i.bytes += bytes).or_insert(Item { id, label, category, bytes, detail, location, app: None, orphan: false });
         }
     };
     for (c, bytes) in claims.into_iter().zip(own) {
@@ -240,6 +262,8 @@ pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache]) -> 
 
     items.extend(caches.iter().filter(|c| c.removable > 0).map(cache_item).map(|i| (i.id.clone(), i)));
 
+    find_owners(&mut items, m, apps);
+
     // Windows est ce qui reste. Mesurer C:\Windows le compterait en double, car
     // beaucoup de ses fichiers ont plusieurs noms pour un seul contenu. Ce reste
     // comprend aussi ce qu'on n'a pas le droit de lire (points de restauration…).
@@ -254,7 +278,7 @@ pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache]) -> 
             // Sur un autre disque, il n'y a pas de Windows : seulement ce qu'on ne peut pas lire.
             ("protege", "Dossiers protégés", Category::Files, "Corbeille, points de restauration et dossiers illisibles")
         };
-        items.insert(id.into(), Item { id: id.into(), label: label.into(), category, bytes: rest, detail: Some(detail.into()), location: None });
+        items.insert(id.into(), Item { id: id.into(), label: label.into(), category, bytes: rest, detail: Some(detail.into()), location: None, app: None, orphan: false });
     }
     let mut list: Vec<Item> = items.into_values().collect();
     list.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));

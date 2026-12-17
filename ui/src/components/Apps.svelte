@@ -1,16 +1,15 @@
 <script lang="ts">
-  import { reveal } from "../lib/api";
   import { ago, count, date, DAY, isIdle, size } from "../lib/format";
   import type { AppInfo, Report } from "../lib/types";
+  import AppPanel from "./AppPanel.svelte";
 
-  let { report, selected = $bindable() }: { report: Report; selected: string } = $props();
+  let { report, selected = $bindable(), onuninstall }: { report: Report; selected: string; onuninstall: (app: AppInfo) => void } = $props();
 
   type Sort = "name" | "used" | "size";
   let sort = $state<Sort>("used");
   let reverse = $state(false);
   let search = $state("");
   let idleOnly = $state(false);
-  let failed = $state("");
 
   const idle = (a: AppInfo) => isIdle(a.lastUsed, report.at);
   // Sans date connue : à la fin, jamais parmi les oubliées.
@@ -44,23 +43,6 @@
   function by(s: Sort) {
     reverse = s === sort ? !reverse : false;
     sort = s;
-  }
-
-  const source = (a: AppInfo) =>
-    ({
-      running: "Ouverte pendant l’analyse.",
-      steam: "Date donnée par Steam.",
-      windows: "Date donnée par l’historique de Windows.",
-      unknown: "Windows n’a gardé aucune trace de lancement. Cela ne veut pas dire que l’application est inutilisée.",
-    })[a.useFrom];
-
-  async function open(a: AppInfo) {
-    failed = "";
-    try {
-      await reveal("app", a.id);
-    } catch (e) {
-      failed = String(e);
-    }
   }
 </script>
 
@@ -110,24 +92,7 @@
     {/if}
   </main>
   <aside>
-    {#if app}
-      <h2>{app.name}</h2>
-      <p class="hero total">{size(app.bytes)}</p>
-      <div class="row"><span>Type</span><span>{app.kind === "game" ? "Jeu" : "Logiciel"}</span></div>
-      {#if app.publisher}<div class="row"><span>Éditeur</span><span class="value">{app.publisher}</span></div>{/if}
-      <div class="row"><span>Dernière utilisation</span><span class="num">{app.lastUsed === null ? "Inconnue" : date(app.lastUsed)}</span></div>
-      <p class="muted note">{source(app)}</p>
-      {#if app.sizeFrom === "declared"}<p class="muted note">Taille annoncée par l’installateur : le dossier n’a pas été trouvé.</p>{/if}
-      {#if app.location}
-        <h2 class="place">Emplacement</h2>
-        <p class="select-text">{#each app.location.split("\\") as part, i (i)}{#if i}\<wbr />{/if}{part}{/each}</p>
-      {/if}
-      <div class="end">
-        {#if failed}<p role="alert" class="failed">{failed}</p>{/if}
-        {#if app.location}<button class="btn" onclick={() => open(app)}>Ouvrir l’emplacement</button>{/if}
-        <p class="muted small">La désinstallation complète arrivera dans une prochaine version.</p>
-      </div>
-    {/if}
+    {#if app}<AppPanel {app} {report} {onuninstall} />{/if}
   </aside>
 </div>
 
@@ -162,9 +127,4 @@
   .size i { flex: 1; height: 8px; }
   .size b { display: block; height: 100%; min-width: 2px; border-radius: 0 2px 2px 0; background: #8a979e; }
   .empty { padding: 24px 0; }
-  .total { margin: 4px 0 16px; }
-  .value { text-align: right; overflow-wrap: anywhere; }
-  .note { margin-top: 8px; }
-  .place { margin-top: 24px; }
-  .failed { color: var(--alert); }
 </style>

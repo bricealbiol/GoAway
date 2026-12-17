@@ -23,6 +23,10 @@ pub struct Entry {
     pub newest: Option<i64>,
 }
 
+pub fn exists(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
 /// Contenu de `path`, avec la place exacte prise par chaque fichier.
 pub fn list(path: &Path) -> io::Result<Vec<Entry>> {
     read(path, true)

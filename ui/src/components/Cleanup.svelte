@@ -208,15 +208,10 @@
   .outcome { display: flex; flex-direction: column; gap: 4px; margin-bottom: 24px; padding-bottom: 20px; border-bottom: 1px solid var(--rule); }
   .outcome .total { margin-bottom: 0; }
   .big { font-size: 22px; line-height: 28px; }
-  dialog { width: min(460px, calc(100vw - 48px)); padding: 24px; border: 1px solid var(--rule); border-radius: 8px; color: var(--ink); box-shadow: 0 12px 40px rgb(21 25 28 / 22%); }
-  dialog::backdrop { background: rgb(21 25 28 / 45%); }
-  dialog h2 { font-size: 18px; line-height: 24px; margin-bottom: 6px; }
+  dialog { width: min(460px, calc(100vw - 48px)); }
   .list { margin-top: 16px; max-height: 240px; overflow: auto; border-bottom: 1px solid var(--line); }
   .warn { margin-top: 16px; padding: 12px 14px; border-radius: 6px; background: var(--accent-tint); }
   .warn .link { padding: 4px 0 0; }
-  .buttons { display: flex; justify-content: flex-end; gap: 12px; margin-top: 24px; }
-  .danger { background: var(--alert); border-color: var(--alert); color: #fff; font-weight: 600; }
-  @media (hover: hover) and (pointer: fine) { .danger:hover:not(:disabled) { background: #8f1e18; } }
   .total { margin: 4px 0 16px; }
   .strong { font-weight: 600; }
   .always { margin-top: 24px; }

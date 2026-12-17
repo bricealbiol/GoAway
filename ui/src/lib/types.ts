@@ -9,6 +9,10 @@ export interface Item {
   bytes: number;
   detail: string | null;
   location: string | null;
+  /** Application installée à qui ce dossier semble appartenir. */
+  app?: string | null;
+  /** Dossier de données sans application connue. */
+  orphan?: boolean;
 }
 
 export interface AppInfo {
@@ -21,6 +25,23 @@ export interface AppInfo {
   sizeFrom: "measured" | "declared" | "unknown";
   lastUsed: number | null;
   useFrom: "running" | "steam" | "windows" | "unknown";
+  /** Qui la désinstalle. Absent des anciens rapports. */
+  way?: "windows" | "steam" | "epic" | "xbox" | "none";
+}
+
+/** Ce qu'une application désinstallée a laissé. */
+export interface Leftover {
+  id: number;
+  path: string;
+  bytes: number;
+  sure: boolean;
+  why: string;
+}
+
+export interface Removed {
+  report: Report;
+  freed: number;
+  binned: { bytes: number; count: number; failed: string[] };
 }
 
 export interface Line {

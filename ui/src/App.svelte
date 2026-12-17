@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./lib/api";
-  import type { Drive, Outcome, Progress, Report } from "./lib/types";
+  import type { AppInfo, Drive, Item, Outcome, Progress, Report } from "./lib/types";
   import Apps from "./components/Apps.svelte";
   import Cleanup from "./components/Cleanup.svelte";
+  import Removal from "./components/Removal.svelte";
   import Overview from "./components/Overview.svelte";
   import TopBar, { type Tab } from "./components/TopBar.svelte";
   import Welcome from "./components/Welcome.svelte";
@@ -16,6 +17,7 @@
   let progress = $state.raw<Progress | null>(null);
   let cleaning = $state.raw<Progress | null>(null);
   let outcome = $state.raw<Outcome | null>(null);
+  let removing = $state.raw<{ app: AppInfo } | { folder: Item } | null>(null);
   let error = $state("");
   let selectedApp = $state("");
 
@@ -88,12 +90,22 @@
   {#if !current || progress}
     <Welcome {drive} {info} {progress} first={!report} onanalyse={analyse} oncancel={api.cancel} />
   {:else if tab === "overview"}
-    <Overview report={current} onapp={showApp} oncleanup={() => (tab = "cleanup")} />
+    <Overview report={current} onapp={showApp} oncleanup={() => (tab = "cleanup")} onuninstall={(app) => (removing = { app })} ondiscard={(folder) => (removing = { folder })} />
   {:else if tab === "apps"}
-    <Apps report={current} bind:selected={selectedApp} />
+    <Apps report={current} bind:selected={selectedApp} onuninstall={(app) => (removing = { app })} />
   {:else}
     <Cleanup report={current} {cleaning} {outcome} onreport={(r) => (report = r)} onclean={clean} oncancel={api.cancel} />
   {/if}
+{/if}
+{#if removing}
+  <Removal
+    target={removing}
+    onreport={(r) => (report = r)}
+    onclose={async () => {
+      removing = null;
+      drives = await api.drives();
+    }}
+  />
 {/if}
 
 <style>

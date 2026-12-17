@@ -15,19 +15,21 @@
 <script lang="ts">
   import { size } from "../lib/format";
   import { layout, ONE_LINE, TWO_LINES, type Tile } from "../lib/treemap";
-  import type { Report } from "../lib/types";
+  import type { Item } from "../lib/types";
 
   interface Props {
-    report: Report;
+    items: Item[];
+    /** Place libre, ou zéro si elle est masquée. */
+    free: number;
     hovered: Tile | null;
     onopen: (tile: Tile) => void;
   }
-  let { report, hovered = $bindable(), onopen }: Props = $props();
+  let { items, free, hovered = $bindable(), onopen }: Props = $props();
 
   let width = $state(0);
   let height = $state(0);
-  const tiles = $derived(layout(report.items, report.free, width, height));
-  const opens = (t: Tile) => t.id.startsWith("app:") || t.id.startsWith("cache:") || Boolean(t.location);
+  const tiles = $derived(layout(items, free, width, height));
+  const opens = (t: Tile) => t.id !== "free";
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->

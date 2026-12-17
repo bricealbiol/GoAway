@@ -11,6 +11,7 @@ pub mod key;
 pub mod launches;
 pub mod list;
 pub mod machine;
+pub mod names;
 pub mod scan;
 pub mod vdf;
 #[cfg(windows)]
@@ -100,5 +101,32 @@ pub fn after_cleaning(report: &mut serde_json::Value, caches: &[Cache], free: u6
     items.sort_by_key(|i| std::cmp::Reverse(bytes(i)));
     report["free"] = free.into();
     report["caches"] = serde_json::to_value(caches).ok()?;
+    Some(())
+}
+
+/// Met à jour un rapport après une désinstallation : l'application `id` disparaît, et les
+/// blocs liés aux dossiers `touched` sont mesurés de nouveau.
+pub fn after_uninstall(report: &mut serde_json::Value, id: Option<&str>, touched: &[std::path::PathBuf]) -> Option<()> {
+    if let Some(id) = id {
+        report["apps"].as_array_mut()?.retain(|a| a["id"] != id);
+    }
+    let touched: Vec<String> = touched.iter().map(|p| key::path_key(p)).collect();
+    let items = report["items"].as_array_mut()?;
+    let place = |i: &serde_json::Value| i["location"].as_str().map(str::to_string);
+    // Seulement les blocs qui ont un dossier à eux seuls.
+    let own = |i: &serde_json::Value| i["id"].as_str().is_some_and(|id| id.starts_with("app:") || id.starts_with("sous:"));
+    let places: Vec<Option<(String, String)>> = items.iter().map(|i| place(i).filter(|_| own(i)).map(|p| (key::key(&p), p))).collect();
+    // Du plus profond au plus haut : un dossier retire ce que comptent ceux qu'il contient.
+    let mut order: Vec<usize> = (0..items.len()).filter(|i| places[*i].is_some()).collect();
+    order.sort_by_key(|i| std::cmp::Reverse(places[*i].as_ref().map_or(0, |p| p.0.len())));
+    for i in order {
+        let Some((k, path)) = &places[i] else { continue };
+        if !touched.iter().any(|t| key::inside_or_same(t, k) || key::inside(k, t)) {
+            continue;
+        }
+        let inner: u64 = (0..items.len()).filter(|j| places[*j].as_ref().is_some_and(|p| key::inside(&p.0, k))).map(|j| items[j]["bytes"].as_u64().unwrap_or(0)).sum();
+        items[i]["bytes"] = caches::folder_size(std::path::Path::new(path)).saturating_sub(inner).into();
+    }
+    items.retain(|i| i["bytes"].as_u64() != Some(0));
     Some(())
 }

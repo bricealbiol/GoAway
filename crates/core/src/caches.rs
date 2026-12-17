@@ -122,6 +122,18 @@ pub fn aged(path: &Path, limit: i64) -> Aged {
     dirs.par_iter().map(|d| aged(d, limit)).reduce(Aged::default, Aged::add).add(sum)
 }
 
+/// Place prise par un fichier ou un dossier entier.
+pub fn folder_size(path: &Path) -> u64 {
+    match path.symlink_metadata() {
+        Ok(d) if d.is_dir() => {
+            let a = aged(path, i64::MAX);
+            a.old + a.recent
+        }
+        Ok(d) if d.is_file() => d.len(),
+        _ => 0,
+    }
+}
+
 fn subdirs(p: &Path) -> Vec<PathBuf> {
     list::list(p).unwrap_or_default().into_iter().filter(|e| e.kind == Kind::Dir).map(|e| p.join(e.name)).collect()
 }

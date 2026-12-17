@@ -7,8 +7,10 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use goaway_clean::launch::Process;
+use goaway_clean::uninstall::{self as removal, Binned, Leftover};
 use goaway_clean::{Outcome, Request};
-use goaway_core::apps::{Steam, read_steam};
+use goaway_core::apps::{App, Steam, collect, read_steam};
 use goaway_core::history::History;
 use goaway_core::machine::Machine;
 use goaway_core::scan::Progress;
@@ -22,6 +24,15 @@ struct Session {
     running: Mutex<Option<Arc<Progress>>>,
     /// Dernier rapport, tel qu'envoyé à l'interface.
     report: Mutex<Option<Value>>,
+    /// Désinstallation en cours.
+    removal: Mutex<Option<Removal>>,
+}
+
+struct Removal {
+    app: App,
+    process: Option<Process>,
+    free_before: u64,
+    leftovers: Vec<Leftover>,
 }
 
 /// Une analyse qui a planté ne doit pas bloquer les suivantes.
@@ -184,6 +195,111 @@ fn clean(app: AppHandle, session: State<'_, Session>, caches: Vec<String>, keep:
     Ok(Cleaned { report: refresh(&app, &session, &machine, &steam)?, outcome })
 }
 
+fn window(app: &AppHandle) -> isize {
+    app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map_or(0, |h| h.0 as isize)
+}
+
+/// Ouvre le programme de désinstallation. La commande est relue dans Windows à cet
+/// instant : elle ne vient ni de l'interface, ni du rapport enregistré.
+#[tauri::command(async)]
+fn uninstall(app: AppHandle, session: State<'_, Session>, id: String) -> Result<(), String> {
+    let (machine, steam) = current_machine(&session)?;
+    let found = collect(&machine, &steam).into_iter().find(|a| a.id == id).ok_or("Cette application n’est plus installée. Relancez l’analyse.")?;
+    let what = removal::launch(&found, removal::exists).ok_or("Cette application n’a pas de programme de désinstallation.")?;
+    let process = goaway_clean::launch::open(&what, window(&app))?;
+    *lock(&session.removal) = Some(Removal { app: found, process, free_before: machine.free, leftovers: vec![] });
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct RemovalState {
+    /// Windows, Steam ou Epic Games la comptent encore parmi les applications installées.
+    installed: bool,
+    /// Le programme de désinstallation est encore ouvert.
+    running: bool,
+}
+
+#[tauri::command(async)]
+fn uninstall_state(session: State<'_, Session>) -> Result<RemovalState, String> {
+    let (machine, steam) = current_machine(&session)?;
+    let removal = lock(&session.removal);
+    let r = removal.as_ref().ok_or("Aucune désinstallation en cours.")?;
+    Ok(RemovalState { installed: collect(&machine, &steam).iter().any(|a| a.id == r.app.id), running: r.process.as_ref().is_some_and(Process::running) })
+}
+
+/// Cherche ce que l'application a laissé, une fois qu'elle est bien désinstallée.
+#[tauri::command(async)]
+fn find_leftovers(session: State<'_, Session>) -> Result<Vec<Leftover>, String> {
+    let (machine, steam) = current_machine(&session)?;
+    let others = collect(&machine, &steam);
+    let gone = lock(&session.removal).as_ref().map(|r| r.app.clone()).ok_or("Aucune désinstallation en cours.")?;
+    if others.iter().any(|a| a.id == gone.id) {
+        return Err("Cette application est encore installée.".into());
+    }
+    let found = removal::leftovers(&machine, &others, &gone);
+    if let Some(r) = lock(&session.removal).as_mut() {
+        r.leftovers = found.clone();
+    }
+    Ok(found)
+}
+
+#[derive(Serialize)]
+struct Removed {
+    report: Value,
+    /// Place gagnée sur le disque depuis le début.
+    freed: u64,
+    binned: Binned,
+}
+
+/// Jette les restes choisis et met le rapport à jour.
+fn finish(app: &AppHandle, session: &Session, gone: Option<&App>, chosen: &[Leftover], free_before: u64) -> Result<Removed, String> {
+    let _work = Running::start(app, session)?;
+    let (machine, steam) = current_machine(session)?;
+    let backup = data_dir(app).ok_or("Dossier de GoAway introuvable.")?.join("registre").join(machine.now.to_string());
+    let binned = removal::discard(&machine, chosen, &backup, window(app));
+    let touched: Vec<PathBuf> = chosen
+        .iter()
+        .filter_map(|l| if let removal::Target::Path(p) = &l.target { Some(p.clone()) } else { None })
+        .chain(gone.and_then(|a| a.location.as_ref()).map(PathBuf::from))
+        .collect();
+    if let Some(report) = lock(&session.report).as_mut() {
+        goaway_core::after_uninstall(report, gone.map(|a| a.id.as_str()), &touched);
+    }
+    let report = refresh(app, session, &machine, &steam)?;
+    let freed = report["free"].as_u64().unwrap_or(0).saturating_sub(free_before);
+    Ok(Removed { report, freed, binned })
+}
+
+/// Termine une désinstallation. L'interface donne des numéros de la liste montrée.
+#[tauri::command(async)]
+fn finish_uninstall(app: AppHandle, session: State<'_, Session>, ids: Vec<usize>) -> Result<Removed, String> {
+    let r = lock(&session.removal).take().ok_or("Aucune désinstallation en cours.")?;
+    let chosen: Vec<Leftover> = r.leftovers.into_iter().filter(|l| ids.contains(&l.id)).collect();
+    finish(&app, &session, Some(&r.app), &chosen, r.free_before)
+}
+
+#[tauri::command(async)]
+fn forget_uninstall(session: State<'_, Session>) {
+    *lock(&session.removal) = None;
+}
+
+/// Met à la corbeille un dossier du rapport qui n'appartient à aucune application.
+#[tauri::command(async)]
+fn discard_folder(app: AppHandle, session: State<'_, Session>, id: String) -> Result<Removed, String> {
+    let path = location(&session, "items", &id).ok_or("Cet élément n’a pas d’emplacement connu.")?;
+    let (machine, steam) = current_machine(&session)?;
+    if !removal::orphan(&machine, &collect(&machine, &steam), &path) {
+        return Err("Ce dossier sert peut-être encore à un programme. GoAway n’y touche pas.".into());
+    }
+    let bytes = goaway_core::caches::folder_size(&path);
+    let one = Leftover { id: 0, path: path.to_string_lossy().into_owned(), bytes, sure: false, why: "", target: removal::Target::Path(path) };
+    finish(&app, &session, None, &[one], machine.free)
+}
+
+fn location(session: &Session, list: &str, id: &str) -> Option<PathBuf> {
+    lock(&session.report).as_ref()?.get(list)?.as_array()?.iter().find(|x| x["id"] == id)?.get("location")?.as_str().map(PathBuf::from)
+}
+
 #[tauri::command(async)]
 fn cancel(session: State<'_, Session>) {
     if let Some(p) = lock(&session.running).as_ref() {
@@ -203,10 +319,7 @@ fn reveal(session: State<'_, Session>, kind: String, id: String) -> Result<(), S
         "item" => "items",
         _ => return Err("Demande inconnue.".into()),
     };
-    let path = lock(&session.report)
-        .as_ref()
-        .and_then(|r| r.get(list)?.as_array()?.iter().find(|x| x["id"] == id.as_str())?.get("location")?.as_str().map(PathBuf::from))
-        .ok_or("Cet élément n’a pas d’emplacement connu.")?;
+    let path = location(&session, list, &id).ok_or("Cet élément n’a pas d’emplacement connu.")?;
     if !path.is_dir() {
         return Err("Ce dossier n’existe plus. Relancez l’analyse.".into());
     }
@@ -254,7 +367,21 @@ pub fn run() {
             Ok(fit(app.handle())?)
         })
         .manage(Session::default())
-        .invoke_handler(tauri::generate_handler![drives, last_report, analyse, cancel, reveal, prepare, clean])
+        .invoke_handler(tauri::generate_handler![
+            drives,
+            last_report,
+            analyse,
+            cancel,
+            reveal,
+            prepare,
+            clean,
+            uninstall,
+            uninstall_state,
+            find_leftovers,
+            finish_uninstall,
+            forget_uninstall,
+            discard_folder
+        ])
         .run(tauri::generate_context!())
         .expect("démarrage de GoAway");
 }

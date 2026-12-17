@@ -124,7 +124,7 @@ mod tests {
     const GO: u64 = 1024 * 1024 * 1024;
 
     fn item(id: &str, go: u64) -> Item {
-        Item { id: id.into(), label: id.into(), category: Category::Apps, bytes: go * GO, detail: None, location: None }
+        Item { id: id.into(), label: id.into(), category: Category::Apps, bytes: go * GO, detail: None, location: None, app: None, orphan: false }
     }
 
     #[test]

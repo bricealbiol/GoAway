@@ -39,6 +39,19 @@ pub enum UseFrom {
     Unknown,
 }
 
+/// Qui sait désinstaller cette application ?
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Way {
+    /// Son propre programme de désinstallation, enregistré dans Windows.
+    Windows,
+    Steam,
+    Epic,
+    /// Les paramètres de Windows.
+    Xbox,
+    None,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct App {
@@ -56,6 +69,10 @@ pub struct App {
     pub use_from: UseFrom,
     #[serde(skip)]
     pub steam_id: Option<u32>,
+    pub way: Way,
+    /// Commande de désinstallation, telle que Windows l'a enregistrée.
+    #[serde(skip)]
+    pub uninstall: Option<String>,
 }
 
 /// Un jeu trouvé dans une bibliothèque Steam.
@@ -220,7 +237,14 @@ pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
     let system = inside(&path_key(&m.windows), &root);
     let mut apps: Vec<App> = Vec::new();
     let mut places: HashSet<String> = HashSet::new();
-    let mut push = |id: String, name: String, kind: Kind, publisher: Option<String>, dir: Option<String>, declared: Option<u64>, steam: Option<(u32, Option<i64>)>| {
+    let mut push = |id: String,
+                    name: String,
+                    kind: Kind,
+                    publisher: Option<String>,
+                    dir: Option<String>,
+                    declared: Option<u64>,
+                    steam: Option<(u32, Option<i64>)>,
+                    uninstall: Option<String>| {
         let k = dir.as_deref().map(key);
         match &k {
             Some(k) if !inside(k, &root) || !places.insert(k.clone()) => return,
@@ -240,6 +264,13 @@ pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
                 _ => (None, UseFrom::Unknown),
             }
         };
+        let way = match id.split(':').next() {
+            Some("steam") => Way::Steam,
+            Some("epic") => Way::Epic,
+            Some("xbox") => Way::Xbox,
+            _ if uninstall.is_some() => Way::Windows,
+            _ => Way::None,
+        };
         apps.push(App {
             id,
             name,
@@ -252,15 +283,17 @@ pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
             last_used: last_used.map(|t| t.min(m.now)),
             use_from,
             steam_id: steam.map(|s| s.0),
+            way,
+            uninstall,
         });
     };
 
     // Steam et Epic d'abord : leurs informations sont plus sûres que le registre.
     for g in &steam.games {
-        push(format!("steam:{}", g.id), g.name.clone(), Kind::Game, None, Some(g.dir.clone()), None, Some((g.id, g.last_played)));
+        push(format!("steam:{}", g.id), g.name.clone(), Kind::Game, None, Some(g.dir.clone()), None, Some((g.id, g.last_played)), None);
     }
     for (id, name, dir) in read_epic(&m.program_data) {
-        push(format!("epic:{id}"), name, Kind::Game, None, Some(dir), None, None);
+        push(format!("epic:{id}"), name, Kind::Game, None, Some(dir), None, None, None);
     }
     for raw in &m.apps {
         if raw.hidden || raw.name.trim().is_empty() || is_runtime(&raw.name) {
@@ -281,6 +314,7 @@ pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
             dir,
             raw.declared_size,
             None,
+            raw.uninstall.clone(),
         );
     }
     // Jeux Xbox : un dossier par jeu, absents du registre.
@@ -288,7 +322,7 @@ pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
     for e in fs::read_dir(&xbox).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if e.file_type().is_ok_and(|t| t.is_dir()) && name != "GameSave" {
-            push(format!("xbox:{}", name.to_lowercase()), name, Kind::Game, None, Some(e.path().to_string_lossy().into_owned()), None, None);
+            push(format!("xbox:{}", name.to_lowercase()), name, Kind::Game, None, Some(e.path().to_string_lossy().into_owned()), None, None, None);
         }
     }
     apps

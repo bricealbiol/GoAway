@@ -1109,7 +1109,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "goaway"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "goaway-clean",
  "goaway-core",
@@ -1122,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "goaway-clean"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "goaway-core",
  "rayon",
@@ -1130,11 +1130,12 @@ dependencies = [
  "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]
 name = "goaway-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rayon",
  "rusqlite",

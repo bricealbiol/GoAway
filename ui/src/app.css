@@ -44,13 +44,20 @@ button { cursor: pointer; }
 }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .btn:active:not(:disabled) { transform: scale(0.98); }
-.btn:disabled { background: #e3e7e8; border-color: #e3e7e8; color: #59646a; cursor: default; }
+.btn:disabled, .btn.danger:disabled { background: #e3e7e8; border-color: #e3e7e8; color: #59646a; cursor: default; }
+.btn.danger { background: var(--alert); border-color: var(--alert); color: #fff; font-weight: 600; }
 .link { padding: 6px 0; border: 0; background: none; color: var(--accent); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
   .btn:hover:not(:disabled) { background: #e6eaeb; }
   .btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn.danger:hover:not(:disabled) { background: #8f1e18; }
   .link:hover { color: var(--accent-hover); }
 }
+
+dialog { padding: 24px; border: 1px solid var(--rule); border-radius: 8px; color: var(--ink); box-shadow: 0 12px 40px rgb(21 25 28 / 22%); }
+dialog::backdrop { background: rgb(21 25 28 / 45%); }
+dialog h2 { font-size: 18px; line-height: 24px; margin-bottom: 6px; }
+.buttons { display: flex; justify-content: flex-end; gap: 12px; margin-top: 24px; }
 
 .screen { display: flex; flex: 1; min-height: 0; }
 .screen > main { flex: 1; min-width: 0; padding: 28px 32px; overflow: auto; display: flex; flex-direction: column; }

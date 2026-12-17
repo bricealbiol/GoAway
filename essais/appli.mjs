@@ -25,7 +25,8 @@ const files = {
 };
 function powershell(script) {
   const run = spawnSync("pwsh", ["-NoProfile", "-Command", script], { encoding: "utf8" });
-  if (run.status !== 0) throw new Error(`Préparation impossible : ${run.stderr}`);
+  if (run.status !== 0) throw new Error(`Commande impossible : ${run.stderr}`);
+  return run.stdout.trim();
 }
 for (const [name, path] of Object.entries(files)) {
   mkdirSync(dirname(path), { recursive: true });
@@ -36,6 +37,16 @@ powershell(`
   $old = (Get-Date).AddDays(-30)
   Get-ChildItem '${TRIAL}' -Recurse | Where-Object Name -notin 'neuf.tmp', 'lien' | ForEach-Object { $_.CreationTime = $old; $_.LastWriteTime = $old }`);
 const held = openSync(files.open, "r");
+
+// Un vrai petit programme, à désinstaller depuis GoAway.
+const GAME = `${TRIAL}\\Programmes\\Jeu Essai`;
+const ROAMING = `${process.env.APPDATA}\\Jeu Essai`;
+powershell(`
+  $nsis = Get-ChildItem "$env:LOCALAPPDATA\\tauri\\NSIS" -Recurse -Filter makensis.exe | Select-Object -First 1 -ExpandProperty FullName
+  & $nsis /V2 essais\\programme.nsi | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'makensis a échoué' }
+  Start-Process essais\\jeu-essai-setup.exe -Wait`);
+writeFileSync(`${GAME}\\data.pak`, Buffer.alloc(300 * 1024 * 1024, 1));
 
 const app = spawn(exe, { stdio: "inherit", env: { ...process.env, TEMP, TMP: TEMP } });
 let exited = null;
@@ -144,6 +155,34 @@ try {
   console.log("\nAprès le nettoyage :", state, "dossier vidé retiré :", !existsSync(`${TEMP}\\Vieux dossier`));
   const wanted = { old: false, oldAlone: false, recent: true, open: true, kept: true, linked: true };
   if (JSON.stringify(state) !== JSON.stringify(wanted)) throw new Error("Le nettoyage n'a pas laissé les bons fichiers.");
+
+  // Désinstallation, en partant de la carte comme quelqu'un qui repère un jeu.
+  await tab("Vue d’ensemble").click();
+  await page.getByTitle("Ne voir que : Applications").click();
+  await page.getByRole("button", { name: /^Jeu Essai Launcher, / }).click();
+  await shot("8-bloc-ouvert");
+  await page.getByRole("button", { name: "Désinstaller" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Désinstaller" }).click();
+  await page.waitForTimeout(1000);
+  await shot("9-pendant");
+  await page.getByText("Ce que Jeu Essai Launcher a laissé").waitFor({ timeout: 60_000 });
+  await shot("10-restes");
+  await page.getByRole("button", { name: /à la corbeille$/ }).click();
+  await page.getByText("Désinstallation terminée").waitFor({ timeout: 60_000 });
+  await shot("11-fin");
+  await page.getByRole("dialog").getByRole("button", { name: "Fermer" }).click();
+  const there = {
+    "jeu retiré": !existsSync(`${GAME}\\data.pak`) && !existsSync(`${GAME}\\uninst.exe`),
+    "reste jeté": !existsSync(`${GAME}\\reste.log`) && !existsSync(`${ROAMING}\\install`),
+    "sauvegardes gardées": existsSync(`${GAME}\\Saves\\partie.sav`) && existsSync(`${ROAMING}\\UserData\\Saves\\monde.sav`),
+    "raccourci jeté": !existsSync(`${process.env.APPDATA}\\Microsoft\\Windows\\Start Menu\\Programs\\Jeu Essai Launcher.lnk`),
+    "registre nettoyé": powershell("(Test-Path 'HKCU:\\Software\\Studio Essai\\Jeu Essai')") === "False",
+    "autre jeu intact": powershell("(Test-Path 'HKCU:\\Software\\Studio Essai\\Autre Jeu')") === "True",
+    "copie du registre": powershell("(Get-ChildItem \"$env:LOCALAPPDATA\\fr.goaway.desktop\\registre\" -Recurse -Filter *.reg).Count") === "1",
+    "dans la corbeille": /install/.test(powershell("(New-Object -ComObject Shell.Application).Namespace(10).Items() | ForEach-Object Name")),
+  };
+  console.log("\nAprès la désinstallation :", there);
+  if (Object.values(there).includes(false)) throw new Error("La désinstallation n'a pas laissé le PC comme prévu.");
   if (problems.length) throw new Error(`Erreurs dans la fenêtre :\n${problems.join("\n")}`);
 } catch (e) {
   console.error(e);

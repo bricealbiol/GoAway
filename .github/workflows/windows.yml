@@ -47,8 +47,8 @@ jobs:
           path: target/release/bundle/nsis/*.exe
           if-no-files-found: error
 
-      # On l'installe, elle s'ouvre, analyse D:, affiche chaque page et vide un faux dossier
-      # temporaire. Le C: de ces machines est si
+      # On l'installe, elle s'ouvre, analyse D:, affiche chaque page, vide un faux dossier
+      # temporaire et désinstalle un petit programme. Le C: de ces machines est si
       # lent à la première lecture qu'une analyse complète y prend plus de 25 minutes. Pour
       # l'essayer quand même : `cargo run --release -p goaway-core --bin goaway-cli -- C:\`.
       - name: Installer et utiliser l'application

@@ -2,7 +2,7 @@
 
 Montre ce qui remplit un disque Windows : jeux, applications, caches, fichiers. Dit ce qui a grossi depuis la dernière fois, et ce qui pourrait partir.
 
-Supprime les fichiers temporaires et les caches choisis, après confirmation. N'envoie rien sur Internet.
+Supprime les fichiers temporaires et les caches choisis, désinstalle les applications et cherche ce qu'elles laissent. Toujours après confirmation. N'envoie rien sur Internet.
 
 ## Installer
 
@@ -34,19 +34,28 @@ Un fichier ouvert par un programme reste en place, et un lien n'est jamais suivi
 
 Tout le code qui supprime est dans `crates/clean`.
 
+## Comment se passe une désinstallation
+
+1. GoAway ouvre le programme de désinstallation prévu par l'application, ou Steam, ou Epic Games.
+2. Une fois l'application partie, il cherche ce qu'elle a laissé : dossier d'installation, données dans AppData et ProgramData, raccourcis, réglages du compte dans le registre, démarrage avec Windows.
+3. Les restes dont le nom correspond exactement sont cochés. Ce qui ressemble à des sauvegardes, ou dont le nom est seulement proche, est montré sans être coché.
+4. Les fichiers choisis vont à la corbeille. Les clés de registre sont d'abord copiées dans `%LOCALAPPDATA%\fr.goaway.desktop\registre`.
+
+Pas encore cherchés : les services, les tâches planifiées et le registre commun à tout le PC, qui demandent les droits administrateur.
+
 ## Ce qui manque encore
 
 - Les applications du Microsoft Store sont comptées dans « Autres programmes ».
 - Les dossiers protégés (points de restauration, autres comptes) sont comptés dans « Windows ».
 - L'analyse rapide, qui lit directement l'index du disque et demande les droits administrateur.
-- La désinstallation complète.
+- La désinstallation des applications du Microsoft Store.
 
 ## Organisation
 
 | Dossier | Rôle |
 | --- | --- |
 | `crates/core` | Moteur d'analyse en Rust, en lecture seule |
-| `crates/clean` | Nettoyage, seul code qui supprime des fichiers |
+| `crates/clean` | Nettoyage et désinstallation, seul code qui supprime des fichiers |
 | `src-tauri` | Application Windows (Tauri 2) |
 | `ui` | Interface (Svelte et TypeScript) |
 
