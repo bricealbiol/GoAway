@@ -1,5 +1,7 @@
 // Utilise l'application installée comme le ferait quelqu'un : ouvrir, analyser, parcourir.
 // Lancé par GitHub sur un vrai Windows : `node essais/appli.mjs target\release\goaway.exe`
+// Le pilotage de la fenêtre (port 9222) est ouvert par un réglage de la machine d'essai, dans
+// .github/workflows/windows.yml. L'application livrée ne l'ouvre jamais d'elle-même.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -8,7 +10,7 @@ import { chromium } from "playwright-core";
 const LIMIT = 25 * 60_000;
 mkdirSync("captures", { recursive: true });
 
-const app = spawn(process.argv[2], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222" }, stdio: "inherit" });
+const app = spawn(process.argv[2], { stdio: "inherit" });
 let exited = null;
 app.on("exit", (code) => (exited = code));
 app.on("error", (e) => (exited = e.message));
@@ -18,12 +20,10 @@ function print(name, image) {
   for (const line of image.toString("base64").match(/.{1,4000}/g)) console.log(`@@${name}@@${line}`);
 }
 
-/** Ce que Windows voit quand l'essai échoue : fenêtre, moteur d'affichage, écran. */
-function diagnose() {
+/** Tout l'écran, barre des tâches comprise : montre l'icône et la place de la fenêtre. */
+function screen() {
   const script = `
-    Get-Process goaway -ErrorAction SilentlyContinue | Format-List Id, Responding, MainWindowHandle, MainWindowTitle
-    Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | ForEach-Object { $_.CommandLine }
-    netstat -ano | Select-String ':9222'
+    Get-Process goaway -ErrorAction SilentlyContinue | Format-List Id, Responding, MainWindowTitle
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $image = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -90,8 +90,8 @@ try {
 } catch (e) {
   console.error(e);
   failed = true;
-  if (process.platform === "win32") diagnose();
 } finally {
+  if (process.platform === "win32") screen();
   app.kill();
 }
 writeFileSync("captures/resultat.txt", failed ? "échec" : "réussi");

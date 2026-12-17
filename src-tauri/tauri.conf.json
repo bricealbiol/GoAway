@@ -14,8 +14,8 @@
         "title": "GoAway",
         "width": 1280,
         "height": 800,
-        "minWidth": 1040,
-        "minHeight": 640,
+        "minWidth": 960,
+        "minHeight": 540,
         "decorations": false,
         "shadow": true,
         "center": true

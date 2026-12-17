@@ -151,8 +151,21 @@ fn reveal(session: State<'_, Session>, kind: String, id: String) -> Result<(), S
     Command::new("explorer.exe").arg(path.to_string_lossy().replace('/', r"\")).spawn().map(drop).map_err(|e| format!("Impossible d’ouvrir l’Explorateur : {e}"))
 }
 
+/// Sur un petit écran, la fenêtre prévue dépasserait : on prend tout l'écran.
+fn fit(app: &AppHandle) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window("main") else { return Ok(()) };
+    if let Some(monitor) = window.current_monitor()? {
+        let (room, size) = (monitor.work_area().size, window.outer_size()?);
+        if size.width > room.width || size.height > room.height {
+            window.maximize()?;
+        }
+    }
+    Ok(())
+}
+
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| Ok(fit(app.handle())?))
         .manage(Session::default())
         .invoke_handler(tauri::generate_handler![drives, last_report, analyse, cancel, reveal])
         .run(tauri::generate_context!())

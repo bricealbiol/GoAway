@@ -136,7 +136,7 @@
   label { margin-left: auto; display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
   input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
   input[type="search"] { width: 200px; height: 36px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 6px; background: #fff; user-select: text; -webkit-user-select: text; }
-  table { width: 100%; min-width: 620px; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+  table { width: 100%; min-width: 560px; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
   th, td { padding: 2px 12px; text-align: left; font-weight: 400; border-bottom: 1px solid var(--soft); }
   thead th { position: sticky; top: -28px; z-index: 1; height: 30px; background: #fff; border-color: var(--rule); font-size: 13px; color: var(--muted); }
   tbody tr { height: 46px; cursor: pointer; }
