@@ -42,7 +42,9 @@ const held = openSync(files.open, "r");
 const GAME = `${TRIAL}\\Programmes\\Jeu Essai`;
 const ROAMING = `${process.env.APPDATA}\\Jeu Essai`;
 powershell(`
-  $nsis = Get-ChildItem "$env:LOCALAPPDATA\\tauri\\NSIS" -Recurse -Filter makensis.exe | Select-Object -First 1 -ExpandProperty FullName
+  $places = "$env:LOCALAPPDATA\\tauri", 'target\\.tauri', "\${env:ProgramFiles(x86)}\\NSIS", "$env:ProgramFiles\\NSIS"
+  $nsis = Get-ChildItem $places -Recurse -Filter makensis.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+  if (-not $nsis) { throw 'makensis introuvable' }
   & $nsis /V2 essais\\programme.nsi | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'makensis a échoué' }
   Start-Process essais\\jeu-essai-setup.exe -Wait`);
