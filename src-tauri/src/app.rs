@@ -1,0 +1,160 @@
+//! Pont entre l'interface et le moteur. Aucune commande ne modifie le disque analysé.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use goaway_core::history::History;
+use goaway_core::machine::Machine;
+use goaway_core::scan::Progress;
+use goaway_core::{Report, win};
+use serde::Serialize;
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+#[derive(Default)]
+struct Session {
+    running: Mutex<Option<Arc<Progress>>>,
+    /// Dernier rapport, tel qu'envoyé à l'interface.
+    report: Mutex<Option<Value>>,
+}
+
+/// Une analyse qui a planté ne doit pas bloquer les suivantes.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Serialize)]
+struct Drive {
+    path: String,
+    total: u64,
+    free: u64,
+}
+
+#[derive(Clone, Serialize)]
+struct Step {
+    files: u64,
+    bytes: u64,
+}
+
+fn data_dir(app: &AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_local_data_dir().ok()?;
+    fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+#[tauri::command(async)]
+fn drives() -> Vec<Drive> {
+    win::drives()
+        .into_iter()
+        // Un lecteur de cartes vide n'a pas de taille : on l'ignore.
+        .filter_map(|p| win::space(&p).ok().map(|(total, free)| Drive { path: p.to_string_lossy().into_owned(), total, free }))
+        .collect()
+}
+
+#[tauri::command(async)]
+fn last_report(app: AppHandle, session: State<'_, Session>) -> Option<Value> {
+    let mut saved = lock(&session.report);
+    if saved.is_none() {
+        let text = fs::read_to_string(data_dir(&app)?.join("rapport.json")).ok()?;
+        *saved = serde_json::from_str(&text).ok();
+    }
+    saved.clone()
+}
+
+/// Rend la main à la fin de l'analyse, même si elle échoue.
+struct Running<'a>(&'a Session, Arc<Progress>);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        // Arrête aussi l'envoi de l'avancement.
+        self.1.cancel.store(true, Relaxed);
+        *lock(&self.0.running) = None;
+    }
+}
+
+#[tauri::command(async)]
+fn analyse(app: AppHandle, session: State<'_, Session>, drive: String) -> Result<Option<Value>, String> {
+    // Seulement un disque de ce PC, jamais un chemin quelconque.
+    let root = win::drives().into_iter().find(|d| d.to_string_lossy() == drive).ok_or("Ce disque n’est plus accessible.")?;
+    let progress = Arc::new(Progress::default());
+    {
+        let mut running = lock(&session.running);
+        if running.is_some() {
+            return Err("Une analyse est déjà en cours.".into());
+        }
+        *running = Some(progress.clone());
+    }
+    let _guard = Running(&session, progress.clone());
+
+    let (handle, watched) = (app.clone(), progress.clone());
+    std::thread::spawn(move || {
+        while !watched.cancelled() {
+            let _ = handle.emit("progress", Step { files: watched.files.load(Relaxed), bytes: watched.bytes.load(Relaxed) });
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    });
+
+    let machine = Machine::read(&root).map_err(|e| format!("Impossible de lire ce disque : {e}"))?;
+    let dir = data_dir(&app);
+    let mut history = dir.as_ref().and_then(|d| History::open(&d.join("historique.db")).ok());
+    let Some(report) = goaway_core::analyse(&machine, &progress, history.as_mut()) else { return Ok(None) };
+    let value = to_value(&report)?;
+    if let Some(d) = dir {
+        save(&d, &value);
+    }
+    *lock(&session.report) = Some(value.clone());
+    Ok(Some(value))
+}
+
+fn to_value(report: &Report) -> Result<Value, String> {
+    serde_json::to_value(report).map_err(|e| format!("Rapport illisible : {e}"))
+}
+
+/// Écrit à côté puis renomme : une coupure ne laisse pas un rapport à moitié écrit.
+fn save(dir: &Path, value: &Value) {
+    let (temp, file) = (dir.join("rapport.json.tmp"), dir.join("rapport.json"));
+    if fs::write(&temp, value.to_string()).is_ok() {
+        let _ = fs::rename(temp, file);
+    }
+}
+
+#[tauri::command(async)]
+fn cancel(session: State<'_, Session>) {
+    if let Some(p) = lock(&session.running).as_ref() {
+        p.cancel.store(true, Relaxed);
+    }
+}
+
+/// Ouvre l'Explorateur sur un dossier du dernier rapport.
+///
+/// L'interface donne un identifiant, pas un chemin : elle ne peut donc pas faire
+/// ouvrir autre chose que ce que l'analyse a trouvé.
+#[tauri::command(async)]
+fn reveal(session: State<'_, Session>, kind: String, id: String) -> Result<(), String> {
+    let list = match kind.as_str() {
+        "app" => "apps",
+        "cache" => "caches",
+        _ => return Err("Demande inconnue.".into()),
+    };
+    let path = lock(&session.report)
+        .as_ref()
+        .and_then(|r| r.get(list)?.as_array()?.iter().find(|x| x["id"] == id.as_str())?.get("location")?.as_str().map(PathBuf::from))
+        .ok_or("Cet élément n’a pas d’emplacement connu.")?;
+    if !path.is_dir() {
+        return Err("Ce dossier n’existe plus. Relancez l’analyse.".into());
+    }
+    // L'Explorateur ne comprend que les « \ ».
+    Command::new("explorer.exe").arg(path.to_string_lossy().replace('/', r"\")).spawn().map(drop).map_err(|e| format!("Impossible d’ouvrir l’Explorateur : {e}"))
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .manage(Session::default())
+        .invoke_handler(tauri::generate_handler![drives, last_report, analyse, cancel, reveal])
+        .run(tauri::generate_context!())
+        .expect("démarrage de GoAway");
+}

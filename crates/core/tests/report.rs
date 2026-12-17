@@ -1,0 +1,177 @@
+//! Analyse complète d'un faux PC, construit dans un dossier temporaire.
+
+use std::fs;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use goaway_core::accounting::Category;
+use goaway_core::apps::{Kind, SizeFrom};
+use goaway_core::history::History;
+use goaway_core::machine::{Machine, RawApp, UserFolder};
+use goaway_core::scan::Progress;
+use goaway_core::{Report, analyse};
+
+const MO: u64 = 1024 * 1024;
+
+/// Fichier « à trous » : grande taille, sans remplir le disque des tests.
+fn file(p: &Path, mo: u64) {
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::File::create(p).unwrap().set_len(mo * MO).unwrap();
+}
+
+fn fake_pc(c: &Path) -> Machine {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    let u = c.join("Users/lea");
+    let steam = c.join("Program Files (x86)/Steam");
+    file(&steam.join("steam.exe"), 100);
+    file(&steam.join("steamapps/common/Citadelle/data.pak"), 2000);
+    file(&steam.join("steamapps/common/Rallye/data.pak"), 3000);
+    file(&steam.join("steamapps/shadercache/11/x"), 50);
+    file(&steam.join("steamapps/shadercache/12/x"), 70);
+    let manifest = |id: u32, name: &str, played: i64| {
+        fs::write(
+            steam.join(format!("steamapps/appmanifest_{id}.acf")),
+            format!("\"AppState\"\n{{\n\"appid\" \"{id}\"\n\"name\" \"{name}\"\n\"installdir\" \"{name}\"\n\"LastPlayed\" \"{played}\"\n}}"),
+        )
+        .unwrap()
+    };
+    manifest(11, "Citadelle", now - 240 * 86_400);
+    manifest(12, "Rallye", now - 86_400);
+    file(&c.join("Program Files/Montage/bin/montage.exe"), 400);
+    file(&c.join("Program Files/Inconnu/x"), 30);
+    file(&c.join("Windows/System32/gros.dll"), 900);
+    file(&u.join("Videos/film.mkv"), 1500);
+    file(&u.join("Documents/a.pdf"), 10);
+    file(&u.join("notes.txt"), 1);
+    file(&u.join("AppData/Roaming/discord/Cache/f"), 60);
+    file(&u.join("AppData/Roaming/discord/base"), 5);
+    file(&c.join("Projets/x"), 20);
+    file(&c.join("pagefile.sys"), 800);
+    let raw = |id: &str, name: &str, dir: &Path| RawApp { id: id.into(), name: name.into(), install_location: Some(dir.to_string_lossy().into_owned()), ..RawApp::default() };
+    Machine {
+        root: c.into(),
+        // 1 000 Mo invisibles (points de restauration) en plus des fichiers créés.
+        total: 20_000 * MO,
+        free: 20_000 * MO - 8_946 * MO - 1_000 * MO,
+        windows: c.join("Windows"),
+        program_files: vec![c.join("Program Files"), c.join("Program Files (x86)")],
+        program_data: c.join("ProgramData"),
+        users: c.join("Users"),
+        local: u.join("AppData/Local"),
+        local_low: u.join("AppData/LocalLow"),
+        roaming: u.join("AppData/Roaming"),
+        temp: u.join("AppData/Local/Temp"),
+        folders: vec![(UserFolder::Videos, u.join("Videos")), (UserFolder::Documents, u.join("Documents"))],
+        steam: Some(steam.clone()),
+        apps: vec![
+            raw("Steam", "Steam", &steam),
+            raw("Steam App 11", "Citadelle", &steam.join("steamapps/common/Citadelle")),
+            raw("m", "Montage", &c.join("Program Files/Montage")),
+        ],
+        launches: vec![],
+        running: vec![],
+        profile: u,
+        now,
+    }
+}
+
+fn mo(r: &Report, id: &str) -> Option<u64> {
+    // Les manifestes ajoutent quelques octets : on arrondit au Mo.
+    r.items.iter().find(|i| i.id == id).map(|i| (i.bytes + MO / 2) / MO)
+}
+
+#[test]
+fn chaque_octet_est_compte_une_fois() {
+    let t = tempfile::tempdir().unwrap();
+    let m = fake_pc(t.path());
+    let r = analyse(&m, &Progress::default(), None).unwrap();
+
+    assert_eq!(r.items.iter().map(|i| i.bytes).sum::<u64>(), m.total - m.free, "la somme doit donner l'espace occupé");
+
+    assert_eq!(mo(&r, "app:steam:11"), Some(2000));
+    assert_eq!(mo(&r, "app:steam:12"), Some(3000));
+    // Steam sans ses jeux ni le cache de Citadelle, mais avec celui de Rallye, gardé.
+    assert_eq!(mo(&r, "app:reg:steam"), Some(170));
+    assert_eq!(mo(&r, "cache:shaders-steam"), Some(50));
+    assert_eq!(mo(&r, "cache:caches-applis"), Some(60));
+    assert_eq!(mo(&r, "donnees-applis"), Some(5));
+    assert_eq!(mo(&r, "app:reg:m"), Some(400));
+    assert_eq!(mo(&r, "autres-programmes"), Some(30));
+    assert_eq!(mo(&r, "dossier:videos"), Some(1500));
+    assert_eq!(mo(&r, "compte"), Some(1));
+    assert_eq!(mo(&r, "racine:projets"), Some(20));
+    assert_eq!(mo(&r, "memoire-virtuelle"), Some(800));
+    // Windows (900) et ce qu'on ne peut pas lire (1 000).
+    assert_eq!(mo(&r, "windows"), Some(1900));
+}
+
+#[test]
+fn jeu_abandonne_a_examiner() {
+    let t = tempfile::tempdir().unwrap();
+    let r = analyse(&fake_pc(t.path()), &Progress::default(), None).unwrap();
+    let cat = |id: &str| r.items.iter().find(|i| i.id == id).unwrap().category;
+    assert_eq!(cat("app:steam:11"), Category::Review);
+    assert_eq!(cat("app:steam:12"), Category::Games);
+    // Aucune trace d'utilisation : surtout ne pas conclure « inutilisée ».
+    assert_eq!(cat("app:reg:m"), Category::Apps);
+    let names: Vec<_> = r.apps.iter().map(|a| (a.name.as_str(), a.kind, a.size_from)).collect();
+    assert_eq!(
+        names,
+        vec![
+            ("Rallye", Kind::Game, SizeFrom::Measured),
+            ("Citadelle", Kind::Game, SizeFrom::Measured),
+            ("Montage", Kind::Software, SizeFrom::Measured),
+            ("Steam", Kind::Software, SizeFrom::Measured)
+        ]
+    );
+}
+
+#[test]
+fn l_analyse_ne_modifie_rien() {
+    fn snapshot(p: &Path, out: &mut Vec<(String, u64, SystemTime)>) {
+        for e in fs::read_dir(p).unwrap().flatten() {
+            let m = e.metadata().unwrap();
+            out.push((e.path().to_string_lossy().into_owned(), m.len(), m.modified().unwrap()));
+            if m.is_dir() {
+                snapshot(&e.path(), out);
+            }
+        }
+    }
+    let t = tempfile::tempdir().unwrap();
+    let m = fake_pc(t.path());
+    let (mut before, mut after) = (vec![], vec![]);
+    snapshot(t.path(), &mut before);
+    analyse(&m, &Progress::default(), None).unwrap();
+    snapshot(t.path(), &mut after);
+    before.sort();
+    after.sort();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn dit_ce_qui_a_grossi() {
+    let t = tempfile::tempdir().unwrap();
+    let mut m = fake_pc(t.path());
+    let mut h = History::in_memory().unwrap();
+    let first = analyse(&m, &Progress::default(), Some(&mut h)).unwrap();
+    assert_eq!(first.trend.since, None);
+    file(&m.roaming.join("discord/Cache/g"), 500);
+    m.now += 7 * 86_400;
+    m.free -= 500 * MO;
+    let second = analyse(&m, &Progress::default(), Some(&mut h)).unwrap();
+    assert_eq!(second.trend.since, Some(first.at));
+    assert_eq!(second.trend.free_delta, -500 * MO as i64);
+    let c = &second.trend.changes;
+    assert_eq!((c.len(), c[0].id.as_str(), c[0].category), (1, "cache:caches-applis", Category::Removable));
+}
+
+#[test]
+fn un_disque_sans_windows() {
+    let (c, d) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    file(&d.path().join("Films/a.mkv"), 300);
+    let m = Machine { root: d.path().into(), total: 1000 * MO, free: 600 * MO, ..fake_pc(c.path()) };
+    let r = analyse(&m, &Progress::default(), None).unwrap();
+    assert_eq!((mo(&r, "racine:films"), mo(&r, "protege"), mo(&r, "windows")), (Some(300), Some(100), None));
+    // Les applis et les caches de C: ne concernent pas ce disque.
+    assert!(r.apps.is_empty() && r.caches.is_empty(), "{:?}", r.apps);
+}

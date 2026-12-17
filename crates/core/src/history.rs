@@ -1,0 +1,161 @@
+//! Historique des analyses, pour répondre à « qu'est-ce qui a grossi ? ».
+
+use std::path::Path;
+
+use rusqlite::{Connection, params};
+use serde::Serialize;
+
+use crate::accounting::{Category, Item};
+
+/// En dessous, une variation n'explique pas un disque plein.
+const MIN_GROWTH: i64 = 100 * 1024 * 1024;
+const DAY: i64 = 86_400;
+/// Les analyses plus anciennes ne servent plus : le fichier reste petit.
+const KEEP_DAYS: i64 = 400;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Point {
+    pub at: i64,
+    pub free: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Change {
+    pub id: String,
+    pub label: String,
+    pub category: Category,
+    pub delta: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trend {
+    pub points: Vec<Point>,
+    /// Date de l'analyse de comparaison. Absente à la première analyse.
+    pub since: Option<i64>,
+    pub free_delta: i64,
+    pub changes: Vec<Change>,
+}
+
+pub struct History {
+    db: Connection,
+}
+
+impl History {
+    pub fn open(path: &Path) -> rusqlite::Result<History> {
+        Self::prepare(Connection::open(path)?)
+    }
+
+    pub fn in_memory() -> rusqlite::Result<History> {
+        Self::prepare(Connection::open_in_memory()?)
+    }
+
+    fn prepare(db: Connection) -> rusqlite::Result<History> {
+        db.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY, drive TEXT NOT NULL, at INTEGER NOT NULL, free INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS items (
+                 scan INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+                 item TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (scan, item)) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS scans_by_date ON scans (drive, at);",
+        )?;
+        Ok(History { db })
+    }
+
+    /// Compare avec le passé, puis enregistre l'analyse.
+    pub fn record(&mut self, drive: &str, at: i64, free: u64, items: &[Item]) -> rusqlite::Result<Trend> {
+        // Une semaine d'écart si possible, sinon la plus ancienne analyse d'au moins une heure.
+        let base: Option<(i64, i64, i64)> = self
+            .db
+            .query_row(
+                "SELECT id, at, free FROM scans WHERE drive = ?1 AND at <= ?3
+                 ORDER BY (at <= ?2) DESC, CASE WHEN at <= ?2 THEN -at ELSE at END LIMIT 1",
+                params![drive, at - 6 * DAY, at - 3600],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map(Some)
+            .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })?;
+
+        let mut trend = Trend::default();
+        if let Some((id, since, old_free)) = base {
+            trend.since = Some(since);
+            trend.free_delta = free as i64 - old_free;
+            let mut q = self.db.prepare("SELECT bytes FROM items WHERE scan = ?1 AND item = ?2")?;
+            for i in items {
+                let before: i64 = q.query_row(params![id, i.id], |r| r.get(0)).unwrap_or(0);
+                let delta = i.bytes as i64 - before;
+                if delta >= MIN_GROWTH {
+                    trend.changes.push(Change { id: i.id.clone(), label: i.label.clone(), category: i.category, delta });
+                }
+            }
+            trend.changes.sort_by_key(|c| std::cmp::Reverse(c.delta));
+        }
+
+        let tx = self.db.transaction()?;
+        tx.execute("INSERT INTO scans (drive, at, free) VALUES (?1, ?2, ?3)", params![drive, at, free as i64])?;
+        let scan = tx.last_insert_rowid();
+        for i in items {
+            tx.execute("INSERT OR REPLACE INTO items (scan, item, bytes) VALUES (?1, ?2, ?3)", params![scan, i.id, i.bytes as i64])?;
+        }
+        tx.execute("DELETE FROM scans WHERE at < ?1", params![at - KEEP_DAYS * DAY])?;
+        tx.commit()?;
+
+        let mut q = self.db.prepare("SELECT at, free FROM scans WHERE drive = ?1 AND at >= ?2 ORDER BY at")?;
+        trend.points = q.query_map(params![drive, at - 30 * DAY], |r| Ok(Point { at: r.get(0)?, free: r.get::<_, i64>(1)? as u64 }))?.collect::<Result<_, _>>()?;
+        Ok(trend)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GO: u64 = 1024 * 1024 * 1024;
+
+    fn item(id: &str, go: u64) -> Item {
+        Item { id: id.into(), label: id.into(), category: Category::Apps, bytes: go * GO, detail: None }
+    }
+
+    #[test]
+    fn premiere_analyse_sans_comparaison() {
+        let mut h = History::in_memory().unwrap();
+        let t = h.record("C:", 1_000_000, 50 * GO, &[item("a", 1)]).unwrap();
+        assert_eq!((t.since, t.changes.len(), t.points.len()), (None, 0, 1));
+        // Relancer tout de suite ne compare pas à soi-même.
+        assert_eq!(h.record("C:", 1_000_060, 50 * GO, &[]).unwrap().since, None);
+    }
+
+    #[test]
+    fn compare_a_environ_une_semaine() {
+        let mut h = History::in_memory().unwrap();
+        let t0 = 100 * DAY;
+        for (day, a) in [(0, 1), (5, 2), (12, 3), (13, 4)] {
+            h.record("C:", t0 + day * DAY, (100 - day as u64) * GO, &[item("a", a), item("b", 5)]).unwrap();
+        }
+        // Le jour 14 se compare au jour 5 : le plus récent d'au moins 6 jours.
+        let t = h.record("C:", t0 + 14 * DAY, 80 * GO, &[item("a", 9), item("b", 5), item("neuf", 3)]).unwrap();
+        assert_eq!(t.since, Some(t0 + 5 * DAY));
+        assert_eq!(t.free_delta, -15 * GO as i64);
+        assert_eq!(t.changes.iter().map(|c| (c.id.as_str(), c.delta / GO as i64)).collect::<Vec<_>>(), vec![("a", 7), ("neuf", 3)]);
+        // Sur un autre disque, aucune comparaison.
+        assert_eq!(h.record("D:", t0 + 15 * DAY, GO, &[]).unwrap().since, None);
+    }
+
+    #[test]
+    fn debut_d_utilisation() {
+        let mut h = History::in_memory().unwrap();
+        h.record("C:", 10 * DAY, GO, &[]).unwrap();
+        h.record("C:", 11 * DAY, GO, &[]).unwrap();
+        assert_eq!(h.record("C:", 12 * DAY, GO, &[]).unwrap().since, Some(10 * DAY));
+    }
+
+    #[test]
+    fn l_historique_survit_a_la_fermeture() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("h.db");
+        History::open(&f).unwrap().record("C:", 10 * DAY, GO, &[]).unwrap();
+        assert_eq!(History::open(&f).unwrap().record("C:", 20 * DAY, GO, &[]).unwrap().points.len(), 2);
+    }
+}

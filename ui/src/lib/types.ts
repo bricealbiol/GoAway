@@ -1,0 +1,73 @@
+// Miroir des types Rust de `goaway-core`.
+
+export type Category = "windows" | "games" | "apps" | "files" | "review" | "removable";
+
+export interface Item {
+  id: string;
+  label: string;
+  category: Category;
+  bytes: number;
+  detail: string | null;
+}
+
+export interface AppInfo {
+  id: string;
+  name: string;
+  kind: "game" | "software";
+  publisher: string | null;
+  location: string | null;
+  bytes: number;
+  sizeFrom: "measured" | "declared" | "unknown";
+  lastUsed: number | null;
+  useFrom: "running" | "steam" | "windows" | "unknown";
+}
+
+export interface Line {
+  label: string;
+  bytes: number;
+  removable: boolean;
+}
+
+export interface Cache {
+  id: string;
+  name: string;
+  detail: string;
+  advice: string;
+  safe: boolean;
+  location: string | null;
+  removable: number;
+  kept: number;
+  lines: Line[];
+}
+
+export interface Change {
+  id: string;
+  label: string;
+  category: Category;
+  delta: number;
+}
+
+export interface Report {
+  drive: string;
+  at: number;
+  durationMs: number;
+  total: number;
+  free: number;
+  files: number;
+  denied: number;
+  items: Item[];
+  apps: AppInfo[];
+  caches: Cache[];
+  trend: { points: { at: number; free: number }[]; since: number | null; freeDelta: number; changes: Change[] };
+}
+
+export interface Drive {
+  path: string;
+  total: number;
+  free: number;
+}
+
+export interface Progress {
+  files: number;
+  bytes: number;
+}

@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import { layout, mergeSmall, readable, squarify, type Tile } from "./treemap";
+import type { Category, Item } from "./types";
+
+const item = (id: string, bytes: number, category: Category = "apps"): Item => ({ id, label: id, bytes, category, detail: null });
+
+const overlap = (a: Tile, b: Tile) => {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return w > 0.01 && h > 0.01 ? w * h : 0;
+};
+
+function check(items: Item[], free: number, W: number, H: number) {
+  const tiles = layout(items, free, W, H);
+  const total = items.reduce((t, i) => t + i.bytes, 0) + free;
+  for (const t of tiles) {
+    // Surface exacte, et rien ne dépasse du cadre.
+    expect(t.w * t.h).toBeCloseTo((t.bytes / total) * W * H, 2);
+    expect(Math.min(t.x, t.y)).toBeGreaterThanOrEqual(-0.01);
+    expect(t.x + t.w).toBeLessThanOrEqual(W + 0.01);
+    expect(t.y + t.h).toBeLessThanOrEqual(H + 0.01);
+  }
+  expect(tiles.reduce((s, t) => s + t.w * t.h, 0)).toBeCloseTo(W * H, 1);
+  for (let i = 0; i < tiles.length; i++) for (let j = i + 1; j < tiles.length; j++) expect(overlap(tiles[i]!, tiles[j]!)).toBe(0);
+  return tiles;
+}
+
+describe("carte du disque", () => {
+  it("découpe sans trou ni chevauchement", () => {
+    const r = squarify([item("a", 6), item("b", 6), item("c", 4), item("d", 3), item("e", 1)], { x: 0, y: 0, w: 600, h: 400 });
+    expect(r.reduce((s, t) => s + t.w * t.h, 0)).toBeCloseTo(240_000, 3);
+  });
+
+  it("garde des surfaces exactes sur un disque ordinaire", () => {
+    const items = [item("jeu1", 48, "games"), item("jeu2", 31, "games"), item("w", 38, "windows"), item("v", 18, "files"), item("m", 9), item("s", 6), item("u", 4, "removable"), item("n", 7, "removable"), item("c", 22, "review")];
+    const tiles = check(items, 2, 862, 480);
+    // Tous les noms se lisent en entier.
+    expect(tiles.filter((t) => !readable(t)).map((t) => t.label)).toEqual([]);
+  });
+
+  it("reste lisible quand presque rien n'est récupérable", () => {
+    const items = [item("w", 200, "windows"), item("g", 500, "games"), item("a", 100), item("b", 60), item("r", 3, "removable")];
+    check(items, 2, 862, 480);
+  });
+
+  it("tient avec un disque presque vide, plein, ou minuscule", () => {
+    check([item("w", 20, "windows")], 900, 862, 480);
+    check([item("w", 20, "windows"), item("a", 1)], 0, 300, 200);
+    expect(layout([], 0, 800, 400)).toEqual([]);
+    expect(layout([item("a", 1)], 1, 0, 0)).toEqual([]);
+  });
+
+  it("tient sur 500 disques tirés au hasard", () => {
+    let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const cats: Category[] = ["windows", "games", "apps", "files", "review", "removable"];
+    for (let n = 0; n < 500; n++) {
+      const items = Array.from({ length: 1 + Math.floor(rnd() * 40) }, (_, i) => item(`i${i}`, 1 + rnd() ** 5 * 1000, cats[Math.floor(rnd() * 6)]!));
+      check(items, rnd() ** 3 * 2000, 400 + rnd() * 1200, 250 + rnd() * 700);
+    }
+  });
+
+  it("regroupe les miettes sans en perdre", () => {
+    const m = mergeSmall([item("a", 100), item("b", 3), item("c", 2), item("d", 1)], 10);
+    expect(m.map((b) => [b.label, b.bytes])).toEqual([["a", 100], ["3 autres", 6]]);
+    expect(mergeSmall([item("a", 100), item("b", 50), item("c", 6), item("d", 6)], 10).map((b) => b.label)).toEqual(["a", "b", "2 autres"]);
+    expect(mergeSmall([item("a", 100), item("b", 3)], 10).map((b) => b.label)).toEqual(["a", "b"]);
+  });
+});

@@ -1,0 +1,72 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installateur:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Interface
+        run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+
+      - name: Moteur
+        run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test -p goaway-core
+
+      # Une vraie analyse, sur le disque de la machine GitHub.
+      - name: Essai sur un vrai disque
+        run: cargo run --release -p goaway-core --bin goaway-cli -- C:\
+
+      - name: Installateur
+        run: npx tauri build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GoAway-installateur
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+      # L'appli s'ouvre-t-elle vraiment ? La capture permet de le voir.
+      - name: Ouvrir l'application
+        shell: pwsh
+        run: |
+          $app = Start-Process target\release\goaway.exe -PassThru
+          Start-Sleep -Seconds 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $image.Save("$PWD\capture.png")
+          if ($app.HasExited) { throw "GoAway s'est fermé tout seul (code $($app.ExitCode))" }
+          Stop-Process $app
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: capture
+          path: capture.png
+          if-no-files-found: ignore
