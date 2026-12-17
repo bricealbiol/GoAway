@@ -49,7 +49,7 @@ pub struct Report {
 pub fn analyse(m: &Machine, progress: &Progress, history: Option<&mut History>) -> Option<Report> {
     let start = Instant::now();
     let drive = m.root.to_string_lossy().trim_end_matches(['\\', '/']).to_string();
-    let tree = Tree::scan(&m.root, progress);
+    let tree = Tree::scan(&m.root, &m.windows, progress);
     if progress.cancelled() {
         return None;
     }

@@ -23,23 +23,42 @@ pub struct Entry {
     pub newest: Option<i64>,
 }
 
-#[cfg(not(windows))]
+/// Contenu de `path`, avec la place exacte prise par chaque fichier.
 pub fn list(path: &Path) -> io::Result<Vec<Entry>> {
+    read(path, true)
+}
+
+/// Comme [`list`], mais compte pour rien les fichiers que Windows a compactés. Suffit là
+/// où la taille ne sert pas : dans C:\Windows, ils se comptent par dizaines de milliers.
+pub fn list_quick(path: &Path) -> io::Result<Vec<Entry>> {
+    read(path, false)
+}
+
+#[cfg(not(windows))]
+fn read(path: &Path, _exact: bool) -> io::Result<Vec<Entry>> {
     portable(path)
 }
 
 /// Une seule demande à Windows rapporte des centaines de fichiers avec leur taille,
 /// sans en ouvrir aucun.
 #[cfg(windows)]
-pub fn list(path: &Path) -> io::Result<Vec<Entry>> {
+// Fausse alerte sur certaines cibles : la valeur est déjà `const`.
+#[allow(clippy::missing_const_for_thread_local)]
+fn read(path: &Path, exact: bool) -> io::Result<Vec<Entry>> {
+    use std::cell::Cell;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES};
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FileFullDirectoryInfo, GetFileInformationByHandleEx};
 
+    thread_local! {
+        /// Gardé d'un dossier à l'autre : il y en a des centaines de milliers à lire.
+        /// En u64, car Windows aligne chaque fiche sur 8 octets.
+        static BUFFER: Cell<Vec<u64>> = const { Cell::new(Vec::new()) };
+    }
     let dir = std::fs::OpenOptions::new().access_mode(FILE_LIST_DIRECTORY).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
-    // En u64, car Windows aligne chaque fiche sur 8 octets.
-    let mut buffer = vec![0u64; 8 * 1024];
+    let mut buffer = BUFFER.take();
+    buffer.resize(8 * 1024, 0);
     let size = size_of_val(buffer.as_slice());
     let mut out = Vec::new();
     for turn in 0.. {
@@ -48,28 +67,52 @@ pub fn list(path: &Path) -> io::Result<Vec<Entry>> {
         if ok == 0 {
             let error = io::Error::last_os_error();
             let end = [ERROR_NO_MORE_FILES, ERROR_FILE_NOT_FOUND].map(|e| Some(e as i32)).contains(&error.raw_os_error());
-            // Quelques formats de disque ne connaissent pas cette demande.
             if turn == 0 && !end {
-                return portable(path);
+                // Quelques formats de disque ne connaissent pas cette demande.
+                out = portable(path)?;
             }
             break;
         }
         // SAFETY: Windows vient de remplir le tampon.
-        unsafe { decode(buffer.as_ptr().cast(), size, &mut out) };
+        unsafe { decode(buffer.as_ptr().cast(), size, &mut out, |name| if exact { compacted(&path.join(name)) } else { 0 }) };
     }
+    BUFFER.set(buffer);
     Ok(out)
+}
+
+/// Taille d'un fichier compacté (« CompactOS ») : seul le fichier lui-même la connaît.
+#[cfg(windows)]
+fn compacted(path: &Path) -> u64 {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{GetLastError, NO_ERROR, SetLastError};
+    use windows_sys::Win32::Storage::FileSystem::{GetCompressedFileSizeW, INVALID_FILE_SIZE};
+
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().map(|c| if c == b'/' as u16 { b'\\' as u16 } else { c }).chain([0]).collect();
+    // Au-delà de 260 caractères, Windows demande ce préfixe.
+    if wide.len() > 248 && wide.get(1) == Some(&(b':' as u16)) {
+        wide.splice(0..0, r"\\?\".encode_utf16());
+    }
+    let mut high = 0;
+    // SAFETY: le chemin est terminé par zéro et `high` est valide.
+    unsafe {
+        SetLastError(NO_ERROR);
+        let low = GetCompressedFileSizeW(wide.as_ptr(), &mut high);
+        if low == INVALID_FILE_SIZE && GetLastError() != NO_ERROR { 0 } else { (high as u64) << 32 | low as u64 }
+    }
 }
 
 /// # Safety
 /// `base` pointe sur `size` octets remplis par `FileFullDirectoryInfo`.
 #[cfg(windows)]
-unsafe fn decode(base: *const u8, size: usize, out: &mut Vec<Entry>) {
+unsafe fn decode(base: *const u8, size: usize, out: &mut Vec<Entry>, compacted: impl Fn(&OsString) -> u64) {
     use std::mem::offset_of;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FULL_DIR_INFO};
 
     /// Liens et jonctions, par opposition à OneDrive ou aux fichiers compressés.
     const NAME_SURROGATE: u32 = 0x2000_0000;
+    /// Fichier OneDrive pas encore téléchargé : OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS.
+    const CLOUD_ONLY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
     const NAME: usize = offset_of!(FILE_FULL_DIR_INFO, FileName);
     let mut at = 0;
     while at + size_of::<FILE_FULL_DIR_INFO>() <= size {
@@ -89,27 +132,22 @@ unsafe fn decode(base: *const u8, size: usize, out: &mut Vec<Entry>) {
             } else {
                 Kind::File
             };
+            let name = OsString::from_wide(name);
+            let size = if kind == Kind::File && !has(CLOUD_ONLY) {
+                let (length, allocated) = (info.EndOfFile as u64, info.AllocationSize as u64);
+                // Un contenu, mais aucune place réservée : Windows l'a rangé ailleurs.
+                if length > 0 && allocated == 0 { compacted(&name) } else { length.min(allocated) }
+            } else {
+                0
+            };
             let date = |t: i64| crate::launches::filetime_to_unix(t as u64);
-            out.push(Entry {
-                name: OsString::from_wide(name),
-                kind,
-                size: if kind == Kind::File { on_disk(info.FileAttributes, info.EndOfFile as u64, info.AllocationSize as u64) } else { 0 },
-                newest: date(info.CreationTime).max(date(info.LastWriteTime)),
-            });
+            out.push(Entry { name, kind, size, newest: date(info.CreationTime).max(date(info.LastWriteTime)) });
         }
         if info.NextEntryOffset == 0 {
             break;
         }
         at += info.NextEntryOffset as usize;
     }
-}
-
-#[cfg(windows)]
-fn on_disk(attributes: u32, length: u64, allocated: u64) -> u64 {
-    const OFFLINE: u32 = 0x1000;
-    const RECALL_ON_OPEN: u32 = 0x4_0000;
-    const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
-    if attributes & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0 { 0 } else { length.min(allocated) }
 }
 
 fn portable(path: &Path) -> io::Result<Vec<Entry>> {
@@ -167,18 +205,19 @@ mod tests {
         use windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW;
         let t = tempfile::tempdir().unwrap();
         let text = "un texte qui se répète ".repeat(60_000);
-        for name in ["normal.txt", "ntfs.txt", "lzx.txt", "petit.txt"] {
-            fs::write(t.path().join(name), if name == "petit.txt" { &text[..100] } else { &text }).unwrap();
-        }
-        for (name, option) in [("ntfs.txt", None), ("lzx.txt", Some("/exe:lzx"))] {
-            let done = std::process::Command::new("compact").args(["/c", "/q"]).args(option).arg(t.path().join(name)).output();
-            println!("{name} : {:?}", done.map(|o| o.status));
-        }
-        for e in list(t.path()).unwrap() {
-            let path: Vec<u16> = t.path().join(&e.name).as_os_str().encode_wide().chain([0]).collect();
+        for (name, options) in [("ntfs.txt", &["/c", "/q"][..]), ("compact.txt", &["/c", "/q", "/exe:lzx"])] {
+            let path = t.path().join(name);
+            fs::write(&path, &text).unwrap();
+            // Absent de Wine, où ces tests tournent aussi.
+            if !std::process::Command::new("compact").args(options).arg(&path).output().is_ok_and(|o| o.status.success()) {
+                return;
+            }
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
             // SAFETY: le chemin est terminé par zéro.
-            let real = unsafe { GetCompressedFileSizeW(path.as_ptr(), std::ptr::null_mut()) };
-            println!("{:?} : liste {}, réel {real}, taille {}", e.name, e.size, fs::metadata(t.path().join(&e.name)).unwrap().len());
+            let real = unsafe { GetCompressedFileSizeW(wide.as_ptr(), std::ptr::null_mut()) } as u64;
+            let seen = list(t.path()).unwrap().into_iter().find(|e| e.name == name).unwrap().size;
+            assert_eq!(seen, real, "{name}");
+            assert!(real > 0 && real < text.len() as u64 / 4, "{name} : {real}");
         }
     }
 }

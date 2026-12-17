@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use rayon::prelude::*;
 
 use crate::key::{inside, path_key};
-use crate::list::{Kind, list};
+use crate::list::{Kind, list, list_quick};
 
 /// Avancement, lisible depuis un autre thread pendant l'analyse.
 #[derive(Default, Debug)]
@@ -48,13 +48,14 @@ pub struct Tree {
 }
 
 impl Tree {
-    pub fn scan(root: &Path, progress: &Progress) -> Tree {
+    /// `windows` n'a pas besoin d'être mesuré finement : voir [`crate::accounting`].
+    pub fn scan(root: &Path, windows: &Path, progress: &Progress) -> Tree {
         // On attend surtout le disque : plus de threads que de cœurs permet de lui
         // demander plusieurs dossiers à la fois.
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         // Les dossiers peuvent être très imbriqués : on prévoit de la pile.
         let pool = rayon::ThreadPoolBuilder::new().num_threads((threads * 2).clamp(16, 32)).stack_size(16 * 1024 * 1024).build().expect("création des threads d'analyse");
-        let dir = pool.install(|| walk(root, OsString::new(), progress));
+        let dir = pool.install(|| Walk { windows, progress }.dir(root, OsString::new(), true));
         let root_files = list(root).unwrap_or_default().into_iter().filter(|e| e.kind == Kind::File).map(|e| (e.name.to_string_lossy().to_lowercase(), e.size)).collect();
         Tree { root: root.to_path_buf(), root_key: path_key(root), dir, root_files }
     }
@@ -83,34 +84,43 @@ impl Tree {
     }
 }
 
-fn walk(path: &Path, name: OsString, progress: &Progress) -> Dir {
-    let mut dir = Dir { name, ..Dir::default() };
-    if progress.cancelled() {
-        return dir;
-    }
-    let Ok(entries) = list(path) else {
-        progress.denied.fetch_add(1, Relaxed);
-        return dir;
-    };
-    let mut subdirs = Vec::new();
-    for entry in entries {
-        match entry.kind {
-            Kind::Dir => subdirs.push(entry.name),
-            Kind::File => {
-                dir.size += entry.size;
-                dir.files += 1;
-            }
-            Kind::Link => {}
+struct Walk<'a> {
+    windows: &'a Path,
+    progress: &'a Progress,
+}
+
+impl Walk<'_> {
+    /// `exact` : faut-il la taille exacte des fichiers compactés ?
+    fn dir(&self, path: &Path, name: OsString, exact: bool) -> Dir {
+        let mut dir = Dir { name, ..Dir::default() };
+        if self.progress.cancelled() {
+            return dir;
         }
+        let exact = exact && !path.as_os_str().eq_ignore_ascii_case(self.windows);
+        let Ok(entries) = (if exact { list(path) } else { list_quick(path) }) else {
+            self.progress.denied.fetch_add(1, Relaxed);
+            return dir;
+        };
+        let mut subdirs = Vec::new();
+        for entry in entries {
+            match entry.kind {
+                Kind::Dir => subdirs.push(entry.name),
+                Kind::File => {
+                    dir.size += entry.size;
+                    dir.files += 1;
+                }
+                Kind::Link => {}
+            }
+        }
+        self.progress.files.fetch_add(dir.files, Relaxed);
+        self.progress.bytes.fetch_add(dir.size, Relaxed);
+        dir.children = subdirs.into_par_iter().map(|n| self.dir(&path.join(&n), n, exact)).collect();
+        for child in &dir.children {
+            dir.size += child.size;
+            dir.files += child.files;
+        }
+        dir
     }
-    progress.files.fetch_add(dir.files, Relaxed);
-    progress.bytes.fetch_add(dir.size, Relaxed);
-    dir.children = subdirs.into_par_iter().map(|n| walk(&path.join(&n), n, progress)).collect();
-    for child in &dir.children {
-        dir.size += child.size;
-        dir.files += child.files;
-    }
-    dir
 }
 
 #[cfg(test)]
@@ -133,7 +143,7 @@ mod tests {
         write(t.path(), "Jeux/Beta/c.bin", 30);
         write(t.path(), "racine.sys", 4);
         let p = Progress::default();
-        let tree = Tree::scan(t.path(), &p);
+        let tree = Tree::scan(t.path(), Path::new(""), &p);
         assert_eq!(tree.dir.size, 1234);
         assert_eq!(tree.dir.files, 4);
         let root = tree.root_key().to_string();
@@ -153,7 +163,7 @@ mod tests {
         std::os::unix::fs::symlink(t.path().join("vrai"), t.path().join("lien")).unwrap();
         // Une boucle ne doit pas bloquer l'analyse.
         std::os::unix::fs::symlink(t.path(), t.path().join("vrai/boucle")).unwrap();
-        assert_eq!(Tree::scan(t.path(), &Progress::default()).dir.size, 500);
+        assert_eq!(Tree::scan(t.path(), Path::new(""), &Progress::default()).dir.size, 500);
     }
 
     #[test]
@@ -162,6 +172,6 @@ mod tests {
         write(t.path(), "a/b.bin", 10);
         let p = Progress::default();
         p.cancel.store(true, Relaxed);
-        assert_eq!(Tree::scan(t.path(), &p).dir.size, 0);
+        assert_eq!(Tree::scan(t.path(), Path::new(""), &p).dir.size, 0);
     }
 }
