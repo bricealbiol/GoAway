@@ -1,7 +1,7 @@
 // Utilise l'application installée comme le ferait quelqu'un : ouvrir, analyser, parcourir.
 // Lancé par GitHub sur un vrai Windows : `node essais/appli.mjs target\release\goaway.exe`
-import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright-core";
 
@@ -13,16 +13,38 @@ let exited = null;
 app.on("exit", (code) => (exited = code));
 app.on("error", (e) => (exited = e.message));
 
+// Les captures ne s'ouvrent pas depuis le journal : une copie en texte permet de les relire.
+function print(name, image) {
+  for (const line of image.toString("base64").match(/.{1,4000}/g)) console.log(`@@${name}@@${line}`);
+}
+
+/** Ce que Windows voit quand l'essai échoue : fenêtre, moteur d'affichage, écran. */
+function diagnose() {
+  const script = `
+    Get-Process goaway -ErrorAction SilentlyContinue | Format-List Id, Responding, MainWindowHandle, MainWindowTitle
+    Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | ForEach-Object { $_.CommandLine }
+    netstat -ano | Select-String ':9222'
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $image = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+    $image.Save("$PWD\\captures\\ecran.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)`;
+  spawnSync("pwsh", ["-NoProfile", "-Command", script], { stdio: "inherit" });
+  print("ecran", readFileSync("captures/ecran.jpg"));
+}
+
 async function connect() {
+  let last;
   for (let i = 0; i < 60; i++) {
     if (exited !== null) throw new Error(`GoAway s'est fermé tout seul (${exited})`);
     try {
       return await chromium.connectOverCDP("http://127.0.0.1:9222");
-    } catch {
+    } catch (e) {
+      last = e;
       await sleep(1000);
     }
   }
-  throw new Error("La fenêtre de GoAway ne s'est pas ouverte en une minute.");
+  throw new Error("La fenêtre de GoAway ne s'est pas ouverte en une minute.", { cause: last });
 }
 
 const started = Date.now();
@@ -38,8 +60,7 @@ try {
   const shot = async (name) => {
     const image = await page.screenshot({ type: "jpeg", quality: 60, path: `captures/${name}.jpg` });
     console.log(`\n=== ${name} (${since()}), ${image.length} octets\n${(await page.innerText("body")).slice(0, 3000)}`);
-    // Les captures ne s'ouvrent pas depuis le journal : une copie en texte permet de les relire.
-    for (const line of image.toString("base64").match(/.{1,4000}/g)) console.log(`@@${name}@@${line}`);
+    print(name, image);
   };
 
   const start = page.getByRole("button", { name: /Analyser le disque/ });
@@ -69,6 +90,7 @@ try {
 } catch (e) {
   console.error(e);
   failed = true;
+  if (process.platform === "win32") diagnose();
 } finally {
   app.kill();
 }
