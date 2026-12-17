@@ -8,6 +8,7 @@ export interface Tile {
   bytes: number;
   category: Category | "free";
   detail: string | null;
+  location: string | null;
   /** Éléments trop petits pour avoir leur propre bloc. */
   merged: Item[];
   x: number;
@@ -77,7 +78,7 @@ export function squarify<T extends { bytes: number }>(items: T[], r: Rect): (T &
   return out;
 }
 
-const block = (i: Item): Block => ({ id: i.id, label: i.label, short: SHORT[i.id] ?? i.label, bytes: i.bytes, category: i.category, detail: i.detail, merged: [] });
+const block = (i: Item): Block => ({ id: i.id, label: i.label, short: SHORT[i.id] ?? i.label, bytes: i.bytes, category: i.category, detail: i.detail, location: i.location, merged: [] });
 
 /** Regroupe les petits éléments d'une catégorie, jusqu'à ce que chaque bloc soit lisible. */
 export function mergeSmall(items: Item[], minBytes: number): Block[] {
@@ -89,8 +90,22 @@ export function mergeSmall(items: Item[], minBytes: number): Block[] {
   const rest = sorted.slice(cut);
   return [
     ...sorted.slice(0, cut).map(block),
-    { id: `autres:${rest[0]!.category}`, label: `${rest.length} autres`, short: `${rest.length} autres`, bytes: sum(rest), category: rest[0]!.category, detail: null, merged: rest },
+    { id: `autres:${rest[0]!.category}`, label: `${rest.length} autres`, short: `${rest.length} autres`, bytes: sum(rest), category: rest[0]!.category, detail: null, location: null, merged: rest },
   ];
+}
+
+/**
+ * Une catégorie presque vide donnerait un trait invisible sur toute la hauteur : on
+ * range ses blocs avec ceux de la plus petite catégorie voisine.
+ */
+export function gather(groups: Block[][], minBytes: number): Block[][] {
+  const out = [...groups].sort((a, b) => sum(a) - sum(b));
+  while (out.length > 1 && sum(out[0]!) < minBytes) {
+    const [tiny, next] = out.splice(0, 2);
+    out.push([...next!, ...tiny!]);
+    out.sort((a, b) => sum(a) - sum(b));
+  }
+  return out;
 }
 
 /** Bandes côte à côte, de haut en bas ou de gauche à droite. */
@@ -150,10 +165,10 @@ export function layout(items: Item[], free: number, width: number, height: numbe
   const minBytes = MIN_AREA / perByte;
   const of = (c: Category) => items.filter((i) => i.category === c);
 
+  const cleanable = gather([mergeSmall(of("removable"), minBytes), mergeSmall(of("review"), minBytes)].filter((g) => g.length), minBytes);
   const right: Block[][] = [
-    free > 0 ? [{ id: "free", label: "Libre", short: "Libre", bytes: free, category: "free" as const, detail: null, merged: [] }] : [],
-    mergeSmall(of("removable"), minBytes),
-    mergeSmall(of("review"), minBytes),
+    free > 0 ? [{ id: "free", label: "Libre", short: "Libre", bytes: free, category: "free" as const, detail: null, location: null, merged: [] }] : [],
+    ...cleanable.sort((a, b) => sum(b) - sum(a)),
   ].filter((g) => g.length);
   const rightBytes = sum(right.flat());
   const kept = (["games", "windows", "files", "apps"] as const).map((c) => mergeSmall(of(c), minBytes)).filter((g) => g.length);
@@ -175,7 +190,7 @@ export function layout(items: Item[], free: number, width: number, height: numbe
   for (const b of bands) tiles.push(...arrange(b.blocks, b));
   if (filler.length) tiles.push(...arrange(filler, { x: width - cw, y: rightHeight, w: cw, h: height - rightHeight }));
 
-  const groups = groupsOf(kept.map((g) => g.filter((b) => !filler.includes(b))).filter((g) => g.length));
+  const groups = groupsOf(gather(kept.map((g) => g.filter((b) => !filler.includes(b))).filter((g) => g.length), minBytes));
   for (const g of squarify(groups, { x: 0, y: 0, w: width - cw, h: height })) tiles.push(...arrange(g.blocks, g));
   return tiles;
 }

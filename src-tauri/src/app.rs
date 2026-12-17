@@ -138,6 +138,7 @@ fn reveal(session: State<'_, Session>, kind: String, id: String) -> Result<(), S
     let list = match kind.as_str() {
         "app" => "apps",
         "cache" => "caches",
+        "item" => "items",
         _ => return Err("Demande inconnue.".into()),
     };
     let path = lock(&session.report)

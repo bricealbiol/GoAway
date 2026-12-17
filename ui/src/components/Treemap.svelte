@@ -27,7 +27,7 @@
   let width = $state(0);
   let height = $state(0);
   const tiles = $derived(layout(report.items, report.free, width, height));
-  const opens = (t: Tile) => t.id.startsWith("app:") || t.id.startsWith("cache:");
+  const opens = (t: Tile) => t.id.startsWith("app:") || t.id.startsWith("cache:") || Boolean(t.location);
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -49,7 +49,7 @@
       onblur={() => (hovered = null)}
       onclick={() => opens(t) && onopen(t)}
     >
-      <span class="fill" style:background={c.bg} style:color={c.fg} style:padding="{tall ? Math.min(7, (t.h - 38) / 2) : Math.max(0, (t.h - 20) / 2)}px 10px">
+      <span class="fill" style:background={c.bg} style:color={c.fg} style:padding={wide ? `${tall ? Math.min(7, (t.h - 38) / 2) : Math.max(0, (t.h - 20) / 2)}px 10px` : "0"}>
         {#if wide}
           {#if tall}
             <span class="name">{t.short}</span><span class="num">{size(t.bytes)}</span>
@@ -64,7 +64,7 @@
 
 <style>
   .map { position: relative; flex: 1; min-height: 360px; margin: 0 -1px; overflow: hidden; }
-  button { position: absolute; padding: 1px; border: 0; background: none; text-align: left; cursor: default; }
+  button { position: absolute; padding: 1px; overflow: hidden; border: 0; background: none; text-align: left; cursor: default; }
   .opens { cursor: pointer; }
   button:focus-visible { z-index: 1; outline-offset: -2px; border-radius: 4px; }
   .fill { display: block; width: 100%; height: 100%; border-radius: 3px; overflow: hidden; line-height: 18px; }

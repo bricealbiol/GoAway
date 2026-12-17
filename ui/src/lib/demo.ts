@@ -42,14 +42,16 @@ const caches: Cache[] = [
   cache("corbeille", "Corbeille", "Fichiers déjà jetés", false, [["Contenu de la corbeille", 1.8, true]]),
 ];
 
-const it = (id: string, label: string, category: Category, go: number, detail: string | null = null): Item => ({ id, label, category, bytes: go * GO, detail });
+const it = (id: string, label: string, category: Category, go: number, detail: string | null = null): Item => ({ id, label, category, bytes: go * GO, detail, location: null });
+const folder = (path: string, go: number, category: Category = "apps"): Item => ({ ...it(`sous:${path.toLowerCase()}`, path.split("\\").at(-1)!, category, go, path), location: `C:\\${path}` });
 const items: Item[] = [
   ...apps.map((a) => it(`app:${a.id}`, a.name, a.name === "Citadelle 4" ? "review" : a.kind === "game" ? "games" : "apps", a.bytes / GO)),
   ...caches.map((c) => it(`cache:${c.id}`, c.name, c.safe ? "removable" : "review", c.removable / GO, c.detail)),
   it("windows", "Windows", "windows", 22, "Système, points de restauration et dossiers protégés"),
   it("veille", "Veille prolongée", "windows", 6.4), it("memoire-virtuelle", "Mémoire virtuelle", "windows", 4.5),
   it("dossier:videos", "Vidéos", "files", 15), it("dossier:images", "Images", "files", 9), it("dossier:documents", "Documents", "files", 4), it("compte", "Autres fichiers du compte", "files", 2.3),
-  it("donnees-applis", "Données des applications", "apps", 6.2), it("autres-programmes", "Autres programmes", "apps", 2.1), it("donnees-communes", "Données communes", "apps", 1.1),
+  folder("AppData\\Local\\Clips", 2.9), folder("AppData\\Roaming\\Studio", 1.8), folder("ProgramData\\Pilotes", 0.7),
+  it("donnees-applis", "Données des applications", "apps", 0.8), it("autres-programmes", "Autres programmes", "apps", 2.1), it("donnees-communes", "Données communes", "apps", 1.1),
 ];
 const used = items.reduce((t, i) => t + i.bytes, 0);
 const free = Number(params.get("libre") ?? 2) * GO;

@@ -1,6 +1,7 @@
 //! Répartition du disque : chaque octet occupé est compté une fois, et une seule.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -8,7 +9,7 @@ use crate::apps::{App, Kind, SizeFrom};
 use crate::caches::Cache;
 use crate::key::{inside, inside_or_same, last, path_key};
 use crate::machine::{Machine, UserFolder};
-use crate::scan::Tree;
+use crate::scan::{Dir, Tree};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +33,8 @@ pub struct Item {
     pub category: Category,
     pub bytes: u64,
     pub detail: Option<String>,
+    /// Dossier à ouvrir dans l'Explorateur, s'il y en a un seul.
+    pub location: Option<String>,
 }
 
 /// Une application inutilisée depuis 6 mois mérite un coup d'œil…
@@ -39,12 +42,16 @@ pub const IDLE_SECS: i64 = 182 * 86_400;
 /// … à condition de prendre assez de place.
 const REVIEW_BYTES: u64 = 500 * 1024 * 1024;
 
+/// Un dossier plus gros que cela mérite son propre nom sur la carte.
+const DETAIL_BYTES: u64 = 100 * 1024 * 1024;
+
 struct Claim {
     key: String,
     id: String,
     label: String,
     category: Category,
     detail: Option<String>,
+    location: Option<String>,
 }
 
 /// Dossiers de la racine qui appartiennent à Windows.
@@ -81,34 +88,85 @@ fn folder_label(f: UserFolder) -> (&'static str, &'static str) {
     }
 }
 
+/// Nom lisible d'un dossier rangé dans un dossier qui en regroupe d'autres.
+/// `None` si `parent` contient directement les données d'une application.
+fn name_inside(parent: &str, name: &str) -> Option<String> {
+    match parent {
+        "programs" | "common files" => Some(name.to_string()),
+        "microsoft" => Some(format!("Microsoft {name}")),
+        // Applications du Store : « Éditeur.Nom_8wekyb3d8bbwe ».
+        "packages" => Some(name.split('_').next().unwrap_or(name).rsplit('.').next().unwrap_or(name).to_string()),
+        _ => None,
+    }
+}
+
+/// Détaille un dossier partagé par beaucoup d'applications : un nom par gros sous-dossier.
+/// Sans cela, la carte montre un seul bloc énorme qui n'explique rien.
+fn detail(out: &mut Vec<Claim>, dir: &Dir, path: &Path, shown: &str, category: Category, skip: &[String]) {
+    let group = last(&path_key(path)).to_string();
+    for d in dir.children.iter().filter(|d| d.size >= DETAIL_BYTES) {
+        let (name, path) = (d.name.to_string_lossy(), path.join(&d.name));
+        let (key, shown) = (path_key(&path), format!(r"{shown}\{name}"));
+        if skip.contains(&key) {
+            continue;
+        }
+        if name_inside(last(&key), "").is_some() {
+            detail(out, d, &path, &shown, category, skip);
+            continue;
+        }
+        let label = name_inside(&group, &name).unwrap_or_else(|| name.to_string());
+        out.push(Claim { id: format!("sous:{key}"), key, label, category, detail: Some(shown), location: Some(path.to_string_lossy().into_owned()) });
+    }
+}
+
+/// Tous les dossiers qui ont un nom sur la carte, du plus précis au plus général : le
+/// premier à réclamer un dossier l'obtient.
 fn claims(tree: &Tree, m: &Machine, apps: &[App]) -> Vec<Claim> {
-    let mut out: Vec<Claim> = Vec::new();
-    let mut add = |key: String, id: String, label: &str, category, detail: Option<&str>| {
-        out.push(Claim { key, id, label: label.to_string(), category, detail: detail.map(str::to_string) });
+    let folder = |path: &Path, id: String, label: &str, category, detail: Option<&str>| Claim {
+        key: path_key(path),
+        id,
+        label: label.to_string(),
+        category,
+        detail: detail.map(str::to_string),
+        location: Some(path.to_string_lossy().into_owned()),
     };
-    // Du plus précis au plus général : le premier à réclamer un dossier l'obtient.
+    let mut out: Vec<Claim> = Vec::new();
     for a in apps {
         if let Some(k) = &a.key {
-            add(k.clone(), format!("app:{}", a.id), &a.name, if a.kind == Kind::Game { Category::Games } else { Category::Apps }, None);
+            let category = if a.kind == Kind::Game { Category::Games } else { Category::Apps };
+            out.push(Claim { key: k.clone(), id: format!("app:{}", a.id), label: a.name.clone(), category, detail: None, location: a.location.clone() });
         }
     }
     for (f, p) in &m.folders {
         let (id, label) = folder_label(*f);
-        add(path_key(p), format!("dossier:{id}"), label, Category::Files, None);
+        out.push(folder(p, format!("dossier:{id}"), label, Category::Files, None));
     }
+
+    let shared = [(&m.local, r"AppData\Local"), (&m.local_low, r"AppData\LocalLow"), (&m.roaming, r"AppData\Roaming"), (&m.program_data, "ProgramData")];
+    let shared = shared.map(|(p, shown)| (p, shown.to_string(), Category::Apps)).into_iter();
+    let programs = m.program_files.iter().map(|p| (p, p.file_name().unwrap_or_default().to_string_lossy().into_owned(), Category::Apps));
+    // Les fichiers temporaires ont déjà leur ligne dans le nettoyage.
+    let skip = [path_key(&m.temp), path_key(m.local.parent().unwrap_or(&m.local))];
+    for (path, shown, category) in shared.chain(programs).chain([(&m.profile, "Dossier du compte".to_string(), Category::Files)]) {
+        if let Some(dir) = tree.get(&path_key(path)) {
+            detail(&mut out, dir, path, &shown, category, &skip);
+        }
+    }
+
     for p in [&m.local, &m.local_low, &m.roaming] {
-        add(path_key(p), "donnees-applis".into(), "Données des applications", Category::Apps, Some("Réglages et données enregistrés par les applications du compte"));
+        out.push(folder(p, "donnees-applis".into(), "Données des applications", Category::Apps, Some("Réglages et données enregistrés par les applications du compte")));
     }
-    add(path_key(&m.profile), "compte".into(), "Autres fichiers du compte", Category::Files, None);
-    add(path_key(&m.users), "autres-comptes".into(), "Autres comptes", Category::Files, Some("Autres utilisateurs de ce PC et dossier Public"));
+    out.push(folder(&m.profile, "compte".into(), "Autres fichiers du compte", Category::Files, None));
+    out.push(folder(&m.users, "autres-comptes".into(), "Autres comptes", Category::Files, Some("Autres utilisateurs de ce PC et dossier Public")));
     for p in &m.program_files {
-        add(path_key(p), "autres-programmes".into(), "Autres programmes", Category::Apps, Some("Programmes sans entrée dans la liste de Windows, applications du Store"));
+        out.push(folder(p, "autres-programmes".into(), "Autres programmes", Category::Apps, Some("Programmes sans entrée dans la liste de Windows, applications du Store")));
     }
-    add(path_key(&m.program_data), "donnees-communes".into(), "Données communes", Category::Apps, Some("Données partagées entre les comptes du PC"));
+    out.push(folder(&m.program_data, "donnees-communes".into(), "Données communes", Category::Apps, Some("Données partagées entre les comptes du PC")));
     for d in &tree.dir.children {
         let name = d.name.to_string_lossy();
-        if !SYSTEM_ROOT.contains(&name.to_lowercase().as_str()) {
-            add(format!("{}/{}", tree.root_key(), name.to_lowercase()), format!("racine:{}", name.to_lowercase()), &name, Category::Files, Some("Dossier à la racine du disque"));
+        let low = name.to_lowercase();
+        if !SYSTEM_ROOT.contains(&low.as_str()) {
+            out.push(folder(&tree.root.join(&d.name), format!("racine:{low}"), &name, Category::Files, Some("Dossier à la racine du disque")));
         }
     }
     let mut seen = std::collections::HashSet::new();
@@ -145,27 +203,36 @@ pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache]) -> 
     }
 
     let mut items: BTreeMap<String, Item> = BTreeMap::new();
-    let mut add = |id: String, label: String, category, bytes: u64, detail: Option<String>| {
+    let mut add = |id: String, label: String, category, bytes: u64, detail: Option<String>, location: Option<String>| {
         if bytes > 0 {
-            items.entry(id.clone()).and_modify(|i| i.bytes += bytes).or_insert(Item { id, label, category, bytes, detail });
+            items.entry(id.clone()).and_modify(|i| i.bytes += bytes).or_insert(Item { id, label, category, bytes, detail, location });
         }
     };
     for (c, bytes) in claims.into_iter().zip(own) {
         let idle = apps.iter().any(|a| a.key.as_ref() == Some(&c.key) && a.last_used.is_some_and(|t| m.now - t > IDLE_SECS));
         let category = if idle && bytes >= REVIEW_BYTES { Category::Review } else { c.category };
-        add(c.id, c.label, category, bytes, c.detail);
+        add(c.id, c.label, category, bytes, c.detail, c.location);
     }
     for c in caches {
-        add(format!("cache:{}", c.id), c.name.to_string(), if c.safe { Category::Removable } else { Category::Review }, c.removable, Some(c.detail.to_string()));
+        add(
+            format!("cache:{}", c.id),
+            c.name.to_string(),
+            if c.safe { Category::Removable } else { Category::Review },
+            c.removable,
+            Some(c.detail.to_string()),
+            c.location.clone(),
+        );
     }
     for (name, bytes) in &tree.root_files {
         match name.as_str() {
-            "hiberfil.sys" => add("veille".into(), "Veille prolongée".into(), Category::Windows, *bytes, Some("Fichier hiberfil.sys, utilisé par le démarrage rapide".into())),
+            "hiberfil.sys" => {
+                add("veille".into(), "Veille prolongée".into(), Category::Windows, *bytes, Some("Fichier hiberfil.sys, utilisé par le démarrage rapide".into()), None)
+            }
             "pagefile.sys" | "swapfile.sys" => {
-                add("memoire-virtuelle".into(), "Mémoire virtuelle".into(), Category::Windows, *bytes, Some("Fichier d’échange géré par Windows".into()))
+                add("memoire-virtuelle".into(), "Mémoire virtuelle".into(), Category::Windows, *bytes, Some("Fichier d’échange géré par Windows".into()), None)
             }
             n if [".sys", ".mui"].iter().any(|x| n.ends_with(x)) || ["bootmgr", "bootnxt"].contains(&last(n)) => {}
-            _ => add("racine".into(), "Fichiers à la racine".into(), Category::Files, *bytes, None),
+            _ => add("racine".into(), "Fichiers à la racine".into(), Category::Files, *bytes, None, None),
         }
     }
 
@@ -183,7 +250,7 @@ pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache]) -> 
             // Sur un autre disque, il n'y a pas de Windows : seulement ce qu'on ne peut pas lire.
             ("protege", "Dossiers protégés", Category::Files, "Corbeille, points de restauration et dossiers illisibles")
         };
-        items.insert(id.into(), Item { id: id.into(), label: label.into(), category, bytes: rest, detail: Some(detail.into()) });
+        items.insert(id.into(), Item { id: id.into(), label: label.into(), category, bytes: rest, detail: Some(detail.into()), location: None });
     }
     let mut list: Vec<Item> = items.into_values().collect();
     list.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));

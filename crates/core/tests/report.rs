@@ -106,6 +106,35 @@ fn chaque_octet_est_compte_une_fois() {
 }
 
 #[test]
+fn les_gros_dossiers_partages_sont_detailles() {
+    let t = tempfile::tempdir().unwrap();
+    let mut m = fake_pc(t.path());
+    file(&m.local.join("Medal/clip.mp4"), 300);
+    file(&m.local.join("Petit/x"), 50);
+    file(&m.local.join("Packages/SpotifyAB.SpotifyMusic_zpdnekdrzrea0/x"), 200);
+    file(&m.temp.join("recent"), 400);
+    file(&m.roaming.join("discord/autre"), 115);
+    file(&m.program_data.join("Microsoft/Recherche/x"), 150);
+    file(&m.profile.join(".gradle/x"), 120);
+    m.free -= 1335 * MO;
+    let r = analyse(&m, &Progress::default(), None).unwrap();
+    assert_eq!(r.items.iter().map(|i| i.bytes).sum::<u64>(), m.total - m.free, "la somme doit donner l'espace occupé");
+    let get = |label: &str| r.items.iter().find(|i| i.label == label).map(|i| ((i.bytes + MO / 2) / MO, i.category, i.detail.clone().unwrap_or_default()));
+    assert_eq!(get("Medal"), Some((300, Category::Apps, r"AppData\Local\Medal".into())));
+    assert_eq!(get("SpotifyMusic"), Some((200, Category::Apps, r"AppData\Local\Packages\SpotifyAB.SpotifyMusic_zpdnekdrzrea0".into())));
+    assert_eq!(get("Microsoft Recherche"), Some((150, Category::Apps, r"ProgramData\Microsoft\Recherche".into())));
+    assert_eq!(get(".gradle"), Some((120, Category::Files, r"Dossier du compte\.gradle".into())));
+    // Le cache de Discord est compté avec les caches, pas une seconde fois ici.
+    assert_eq!(get("discord").map(|i| i.0), Some(120));
+    assert_eq!(mo(&r, "cache:caches-applis"), Some(60));
+    // Les petits dossiers et les fichiers temporaires récents restent ensemble.
+    assert_eq!(mo(&r, "donnees-applis"), Some(450));
+    assert_eq!(mo(&r, "compte"), Some(1));
+    let medal = r.items.iter().find(|i| i.label == "Medal").unwrap();
+    assert!(Path::new(medal.location.as_ref().unwrap()).is_dir());
+}
+
+#[test]
 fn jeu_abandonne_a_examiner() {
     let t = tempfile::tempdir().unwrap();
     let r = analyse(&fake_pc(t.path()), &Progress::default(), None).unwrap();

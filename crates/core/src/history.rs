@@ -12,6 +12,8 @@ const MIN_GROWTH: i64 = 100 * 1024 * 1024;
 const DAY: i64 = 86_400;
 /// Les analyses plus anciennes ne servent plus : le fichier reste petit.
 const KEEP_DAYS: i64 = 400;
+/// À augmenter quand la répartition du disque change de découpage.
+const LAYOUT: i64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +55,7 @@ impl History {
     }
 
     fn prepare(db: Connection) -> rusqlite::Result<History> {
+        let layout: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         db.execute_batch(
             "PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY, drive TEXT NOT NULL, at INTEGER NOT NULL, free INTEGER NOT NULL);
@@ -61,6 +64,12 @@ impl History {
                  item TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (scan, item)) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS scans_by_date ON scans (drive, at);",
         )?;
+        // Un dossier qui vient de recevoir son propre nom aurait l'air d'avoir grossi d'un
+        // coup : quand le découpage change, on repart de zéro.
+        if layout != LAYOUT {
+            db.execute("DELETE FROM scans", [])?;
+            db.pragma_update(None, "user_version", LAYOUT)?;
+        }
         Ok(History { db })
     }
 
@@ -115,7 +124,7 @@ mod tests {
     const GO: u64 = 1024 * 1024 * 1024;
 
     fn item(id: &str, go: u64) -> Item {
-        Item { id: id.into(), label: id.into(), category: Category::Apps, bytes: go * GO, detail: None }
+        Item { id: id.into(), label: id.into(), category: Category::Apps, bytes: go * GO, detail: None, location: None }
     }
 
     #[test]
@@ -157,5 +166,8 @@ mod tests {
         let f = t.path().join("h.db");
         History::open(&f).unwrap().record("C:", 10 * DAY, GO, &[]).unwrap();
         assert_eq!(History::open(&f).unwrap().record("C:", 20 * DAY, GO, &[]).unwrap().points.len(), 2);
+        // Une version précédente découpait le disque autrement : on ne compare pas.
+        Connection::open(&f).unwrap().pragma_update(None, "user_version", 0).unwrap();
+        assert_eq!(History::open(&f).unwrap().record("C:", 30 * DAY, GO, &[]).unwrap().since, None);
     }
 }

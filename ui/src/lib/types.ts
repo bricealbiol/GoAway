@@ -8,6 +8,7 @@ export interface Item {
   category: Category;
   bytes: number;
   detail: string | null;
+  location: string | null;
 }
 
 export interface AppInfo {

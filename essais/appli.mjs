@@ -85,6 +85,16 @@ try {
   if (await page.getByRole("alert").isVisible()) throw new Error(`Erreur affichée : ${await page.getByRole("alert").innerText()}`);
 
   await shot("3-mon-disque");
+  // Chaque bloc de la carte doit rester dans sa case.
+  const outside = await page.evaluate(() =>
+    [...document.querySelectorAll(".map button")]
+      .filter((b) => {
+        const [box, fill] = [b.getBoundingClientRect(), b.firstElementChild.getBoundingClientRect()];
+        return fill.right > box.right + 0.5 || fill.bottom > box.bottom + 0.5;
+      })
+      .map((b) => b.getAttribute("aria-label")),
+  );
+  if (outside.length) throw new Error(`Des blocs dépassent : ${outside.join(" ; ")}`);
   await tab("Applications").click();
   await shot("4-applis");
   await tab("Nettoyage").click();

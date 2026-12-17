@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { layout, mergeSmall, readable, squarify, type Tile } from "./treemap";
 import type { Category, Item } from "./types";
 
-const item = (id: string, bytes: number, category: Category = "apps"): Item => ({ id, label: id, bytes, category, detail: null });
+const item = (id: string, bytes: number, category: Category = "apps"): Item => ({ id, label: id, bytes, category, detail: null, location: null });
 
 const overlap = (a: Tile, b: Tile) => {
   const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
@@ -41,6 +41,16 @@ describe("carte du disque", () => {
   it("reste lisible quand presque rien n'est récupérable", () => {
     const items = [item("w", 200, "windows"), item("g", 500, "games"), item("a", 100), item("b", 60), item("r", 3, "removable")];
     check(items, 2, 862, 480);
+  });
+
+  it("une catégorie minuscule reste un bloc, pas un trait", () => {
+    // Le premier vrai PC : 263 Mo de jeux et 1,1 Go à examiner sur 465 Go.
+    const items = [
+      item("donnees", 92), item("programmes", 34), item("communes", 30), item("appli", 5.7), item("autre appli", 4.9),
+      item("windows", 59, "windows"), item("memoire", 6.3, "windows"), item("documents", 36, "files"), item("compte", 14, "files"), item("bureau", 1.7, "files"),
+      item("jeu", 0.263, "games"), item("temporaires", 35, "removable"), item("navigateurs", 1.9, "removable"), item("corbeille", 1.1, "review"),
+    ];
+    for (const t of check(items, 96, 1538, 794)) expect(Math.min(t.w, t.h), t.label).toBeGreaterThan(8);
   });
 
   it("tient avec un disque presque vide, plein, ou minuscule", () => {

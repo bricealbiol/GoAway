@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ago, isLow, shortDate, signed, size } from "../lib/format";
+  import { reveal } from "../lib/api";
   import type { Tile } from "../lib/treemap";
   import type { Category, Report } from "../lib/types";
   import Sparkline from "./Sparkline.svelte";
@@ -8,6 +9,7 @@
   let { report, onapp, oncleanup }: { report: Report; onapp: (id: string) => void; oncleanup: () => void } = $props();
 
   let hovered = $state.raw<Tile | null>(null);
+  let error = $state("");
 
   const of = (c: Category) => report.items.filter((i) => i.category === c);
   const sum = (c: Category) => of(c).reduce((t, i) => t + i.bytes, 0);
@@ -25,12 +27,16 @@
     if (!hovered) return review + removable > 0 ? `${size(removable + review)} récupérables, dont ${size(removable)} sans risque` : "Rien à récupérer sur ce disque";
     const names = hovered.merged.slice(0, 4).map((i) => i.label).join(", ") + (hovered.merged.length > 4 ? "…" : "");
     const what = hovered.merged.length ? names : hovered.label;
-    return `${what} : ${size(hovered.bytes)}, ${percent(hovered.bytes)} du disque`;
+    const weight = `${size(hovered.bytes)}, ${percent(hovered.bytes)} du disque`;
+    // Un nom de dossier seul ne dit pas d'où il vient.
+    return hovered.id.startsWith("sous:") ? `${hovered.detail} : ${weight}` : `${what} : ${weight}`;
   });
 
   function open(t: Tile) {
+    error = "";
     if (t.id.startsWith("app:")) onapp(t.id.slice(4));
-    else oncleanup();
+    else if (t.id.startsWith("cache:")) oncleanup();
+    else reveal("item", t.id).catch((e) => (error = String(e)));
   }
 
   const toReview = $derived(
@@ -50,6 +56,7 @@
       </div>
       <span class="readout muted num" title={hovered?.detail}>{readout}</span>
     </div>
+    {#if error}<p class="problem" role="alert">{error}</p>{/if}
     <Treemap {report} bind:hovered onopen={open} />
     <ul class="legend num">
       {#each legend as l (l.c)}
@@ -99,6 +106,7 @@
   .free .hero { margin-right: 6px; }
   .low { color: var(--alert); }
   .readout { text-align: right; min-height: 20px; max-width: 60%; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .problem { margin-bottom: 8px; color: var(--alert); }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 14px; list-style: none; }
   .legend li { display: flex; align-items: center; gap: 8px; }
   .legend span, .dot { width: 10px; height: 10px; border-radius: 2px; flex: none; }
