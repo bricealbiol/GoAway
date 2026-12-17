@@ -52,12 +52,15 @@ pub fn analyse(m: &Machine, progress: &Progress, history: Option<&mut History>) 
     if progress.cancelled() {
         return None;
     }
+    progress.step.store(1, Relaxed);
     let steam = m.steam.as_deref().map(apps::read_steam).unwrap_or_default();
     let mut apps = apps::collect(m, &steam);
+    progress.step.store(2, Relaxed);
     let caches = caches::measure(m, &steam);
     if progress.cancelled() {
         return None;
     }
+    progress.step.store(3, Relaxed);
     let items = accounting::account(&tree, m, &mut apps, &caches);
     // Sans taille connue ni mesurée, une entrée n'aide pas à faire de la place.
     apps.retain(|a| a.bytes > 0);

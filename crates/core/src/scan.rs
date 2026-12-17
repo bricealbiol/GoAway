@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 
 use rayon::prelude::*;
 
@@ -16,10 +16,14 @@ pub struct Progress {
     pub bytes: AtomicU64,
     /// Dossiers que Windows a refusé d'ouvrir.
     pub denied: AtomicU64,
+    /// Étape en cours, voir [`Progress::STEPS`].
+    pub step: AtomicU8,
     pub cancel: AtomicBool,
 }
 
 impl Progress {
+    pub const STEPS: [&str; 4] = ["lecture du disque", "applications", "caches", "répartition"];
+
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Relaxed)
     }
@@ -45,8 +49,11 @@ pub struct Tree {
 
 impl Tree {
     pub fn scan(root: &Path, progress: &Progress) -> Tree {
+        // On attend surtout le disque : plus de threads que de cœurs permet de lui
+        // demander plusieurs dossiers à la fois.
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         // Les dossiers peuvent être très imbriqués : on prévoit de la pile.
-        let pool = rayon::ThreadPoolBuilder::new().stack_size(16 * 1024 * 1024).build().expect("création des threads d'analyse");
+        let pool = rayon::ThreadPoolBuilder::new().num_threads((threads * 2).clamp(8, 32)).stack_size(16 * 1024 * 1024).build().expect("création des threads d'analyse");
         let dir = pool.install(|| walk(root, OsString::new(), progress));
         let root_files = fs::read_dir(root)
             .map(|it| {

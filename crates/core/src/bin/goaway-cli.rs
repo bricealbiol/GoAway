@@ -1,9 +1,16 @@
-//! Analyse un disque dans un terminal. Sert aux essais : `goaway-cli C:\ [--json]`.
+//! Analyse un disque dans un terminal. Sert aux essais.
+//!
+//! `goaway-cli C:\ [--json] [--limite <secondes>]`
 
 #[cfg(windows)]
 fn main() {
     use goaway_core::{analyse, machine::Machine, scan::Progress};
+    use std::sync::{Arc, atomic::Ordering::Relaxed};
+    use std::time::{Duration, Instant};
+
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let limit: u64 = args.iter().position(|a| a == "--limite").and_then(|i| args.get(i + 1)?.parse().ok()).unwrap_or(u64::MAX);
+    let start = Instant::now();
     let root = args.iter().find(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| r"C:\".into());
     let machine = match Machine::read(std::path::Path::new(&root)) {
         Ok(m) => m,
@@ -12,7 +19,25 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let r = analyse(&machine, &Progress::default(), None).expect("analyse non annulée");
+    eprintln!("{:>4} s  PC décrit : {} applis, {} lancements connus", start.elapsed().as_secs(), machine.apps.len(), machine.launches.len());
+
+    let progress = Arc::new(Progress::default());
+    let watched = progress.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let secs = start.elapsed().as_secs();
+            let step = Progress::STEPS[watched.step.load(Relaxed) as usize];
+            eprintln!("{secs:>4} s  {step} : {} fichiers, {:.1} Go", watched.files.load(Relaxed), watched.bytes.load(Relaxed) as f64 / 1024f64.powi(3));
+            if secs >= limit {
+                watched.cancel.store(true, Relaxed);
+            }
+        }
+    });
+    let Some(r) = analyse(&machine, &progress, None) else {
+        println!("Arrêt après {} s : {} fichiers lus.", start.elapsed().as_secs(), progress.files.load(Relaxed));
+        return;
+    };
     if args.iter().any(|a| a == "--json") {
         println!("{}", serde_json::to_string_pretty(&r).expect("rapport sérialisable"));
         return;

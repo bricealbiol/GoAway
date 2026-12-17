@@ -40,7 +40,8 @@ jobs:
 
       # Une vraie analyse, sur le disque de la machine GitHub.
       - name: Essai sur un vrai disque
-        run: cargo run --release -p goaway-core --bin goaway-cli -- C:\
+        run: cargo run --release -p goaway-core --bin goaway-cli -- C:\ --limite 300
+        timeout-minutes: 12
 
       - name: Installateur
         run: npx tauri build
