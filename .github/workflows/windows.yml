@@ -16,7 +16,7 @@ concurrency:
 jobs:
   installateur:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -38,11 +38,6 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test -p goaway-core
 
-      # Une vraie analyse, sur le disque de la machine GitHub.
-      - name: Essai sur un vrai disque
-        run: cargo run --release -p goaway-core --bin goaway-cli -- C:\ --limite 300
-        timeout-minutes: 12
-
       - name: Installateur
         run: npx tauri build
 
@@ -52,22 +47,19 @@ jobs:
           path: target/release/bundle/nsis/*.exe
           if-no-files-found: error
 
-      # L'appli s'ouvre-t-elle vraiment ? La capture permet de le voir.
-      - name: Ouvrir l'application
-        shell: pwsh
-        run: |
-          $app = Start-Process target\release\goaway.exe -PassThru
-          Start-Sleep -Seconds 15
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $image = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $image.Save("$PWD\capture.png")
-          if ($app.HasExited) { throw "GoAway s'est fermé tout seul (code $($app.ExitCode))" }
-          Stop-Process $app
+      # L'appli s'ouvre, analyse le disque de la machine GitHub et affiche chaque page.
+      - name: Utiliser l'application
+        run: node essais/appli.mjs target\release\goaway.exe
+        timeout-minutes: 30
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: capture
-          path: capture.png
+          name: captures
+          path: captures
           if-no-files-found: ignore
+
+      # La même analyse dans un terminal, quand Windows a déjà le disque en mémoire :
+      # la différence avec l'étape précédente est le temps passé à attendre le disque.
+      - name: Rapport complet
+        run: cargo run --release -p goaway-core --bin goaway-cli -- C:\ --limite 600
+        timeout-minutes: 15

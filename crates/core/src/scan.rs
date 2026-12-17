@@ -53,7 +53,7 @@ impl Tree {
         // demander plusieurs dossiers à la fois.
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         // Les dossiers peuvent être très imbriqués : on prévoit de la pile.
-        let pool = rayon::ThreadPoolBuilder::new().num_threads((threads * 2).clamp(8, 32)).stack_size(16 * 1024 * 1024).build().expect("création des threads d'analyse");
+        let pool = rayon::ThreadPoolBuilder::new().num_threads((threads * 2).clamp(16, 32)).stack_size(16 * 1024 * 1024).build().expect("création des threads d'analyse");
         let dir = pool.install(|| walk(root, OsString::new(), progress));
         let root_files = fs::read_dir(root)
             .map(|it| {
