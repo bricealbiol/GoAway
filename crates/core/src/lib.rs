@@ -9,6 +9,7 @@ pub mod caches;
 pub mod history;
 pub mod key;
 pub mod launches;
+pub mod list;
 pub mod machine;
 pub mod scan;
 pub mod vdf;

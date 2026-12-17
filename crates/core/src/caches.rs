@@ -3,17 +3,15 @@
 //! Rien n'est supprimé ici : on mesure, et on dit ce qui pourrait partir.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::apps::Steam;
 use crate::key::{inside, path_key};
+use crate::list::{Kind, list};
 use crate::machine::{Machine, UserFolder};
-use crate::scan::disk_size;
 
 const DAY: i64 = 86_400;
 /// Un cache de shaders non modifié depuis 3 mois vient sans doute d'un jeu abandonné.
@@ -64,23 +62,16 @@ impl Aged {
 
 /// Mesure `path`. Sont « vieux » les fichiers ni créés ni modifiés après `limit`.
 pub fn aged(path: &Path, limit: i64) -> Aged {
-    let Ok(entries) = fs::read_dir(path) else { return Aged::default() };
     let (mut sum, mut dirs) = (Aged::default(), Vec::new());
-    for e in entries.flatten() {
-        let Ok(kind) = e.file_type() else { continue };
-        if kind.is_symlink() {
-            continue;
+    for e in list(path).unwrap_or_default() {
+        match e.kind {
+            Kind::Link => {}
+            Kind::Dir => dirs.push(path.join(e.name)),
+            // Une archive extraite garde des dates anciennes : la création compte aussi.
+            // Sans date lisible, on considère le fichier comme récent : on le garde.
+            Kind::File if e.newest.is_some_and(|s| s <= limit) => sum.old += e.size,
+            Kind::File => sum.recent += e.size,
         }
-        if kind.is_dir() {
-            dirs.push(e.path());
-            continue;
-        }
-        let Ok(meta) = e.metadata() else { continue };
-        // Une archive extraite garde des dates anciennes : la création compte aussi.
-        let newest = [meta.modified().ok(), meta.created().ok()].into_iter().flatten().max();
-        let secs = newest.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
-        // Sans date lisible, on considère le fichier comme récent : on le garde.
-        if secs.is_some_and(|s| s <= limit) { sum.old += disk_size(&meta) } else { sum.recent += disk_size(&meta) }
     }
     dirs.par_iter().map(|d| aged(d, limit)).reduce(Aged::default, Aged::add).add(sum)
 }
@@ -155,7 +146,7 @@ impl Builder {
 }
 
 fn subdirs(p: &Path) -> Vec<PathBuf> {
-    fs::read_dir(p).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect()
+    list(p).unwrap_or_default().into_iter().filter(|e| e.kind == Kind::Dir).map(|e| p.join(e.name)).collect()
 }
 
 /// Dossiers de cache d'un navigateur fondé sur Chromium, pour tous ses profils.
@@ -316,7 +307,8 @@ pub fn measure(m: &Machine, steam: &Steam) -> Vec<Cache> {
 mod tests {
     use super::*;
     use crate::apps::SteamGame;
-    use std::time::{Duration, SystemTime};
+    use std::fs;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     fn file(p: &Path, size: usize) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
