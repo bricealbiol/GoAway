@@ -106,7 +106,7 @@
         </tbody>
       </table>
     {:else}
-      <p class="muted empty">{search ? `Aucune application ne contient « ${search} ».` : "Aucune application inutilisée depuis 6 mois."}</p>
+      <p class="muted empty">{search ? `Aucune application ne contient « ${search} ».` : idleOnly ? "Aucune application inutilisée depuis 6 mois." : "Aucune application trouvée sur ce disque."}</p>
     {/if}
   </main>
   <aside>
