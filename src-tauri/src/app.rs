@@ -163,9 +163,33 @@ fn fit(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Donne à la barre des tâches l'icône de l'exécutable. Tauri ne fournit que la petite,
+/// celle de la barre de titre, que GoAway n'affiche pas.
+fn taskbar_icon(app: &AppHandle) -> tauri::Result<()> {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, ICON_BIG, IDI_APPLICATION, IMAGE_ICON, LR_SHARED, LoadImageW, SM_CXICON, SM_CYICON, SendMessageW, WM_SETICON,
+    };
+
+    let Some(window) = app.get_webview_window("main") else { return Ok(()) };
+    let hwnd = window.hwnd()?.0;
+    // SAFETY: la fenêtre existe, et une icône partagée n'a pas à être libérée.
+    // Tauri range l'icône de l'appli dans l'exécutable sous le numéro de IDI_APPLICATION.
+    unsafe {
+        let icon = LoadImageW(GetModuleHandleW(std::ptr::null()), IDI_APPLICATION, IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);
+        if !icon.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
+        }
+    }
+    Ok(())
+}
+
 pub fn run() {
     tauri::Builder::default()
-        .setup(|app| Ok(fit(app.handle())?))
+        .setup(|app| {
+            taskbar_icon(app.handle())?;
+            Ok(fit(app.handle())?)
+        })
         .manage(Session::default())
         .invoke_handler(tauri::generate_handler![drives, last_report, analyse, cancel, reveal])
         .run(tauri::generate_context!())

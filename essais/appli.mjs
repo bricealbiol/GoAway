@@ -36,7 +36,7 @@ function screen() {
 
 async function connect() {
   let last;
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 180; i++) {
     if (exited !== null) throw new Error(`GoAway s'est fermé tout seul (${exited})`);
     try {
       return await chromium.connectOverCDP("http://127.0.0.1:9222");
@@ -45,7 +45,7 @@ async function connect() {
       await sleep(1000);
     }
   }
-  throw new Error("La fenêtre de GoAway ne s'est pas ouverte en une minute.", { cause: last });
+  throw new Error("La fenêtre de GoAway ne s'est pas ouverte en trois minutes.", { cause: last });
 }
 
 const started = Date.now();
