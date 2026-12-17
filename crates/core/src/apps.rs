@@ -149,6 +149,7 @@ fn is_runtime(name: &str) -> bool {
         "microsoft edge webview2",
         "vulkan run time",
         "windows sdk",
+        "windows software development kit",
         "microsoft update health tools",
         "steamworks common",
     ]
@@ -214,12 +215,16 @@ fn looks_like_game(k: &str, raw: &RawApp) -> bool {
 /// Liste des applications présentes sur le disque analysé, sans leur taille.
 pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
     let root = path_key(&m.root);
+    // Une appli dont on ignore le dossier est presque toujours sur le disque de Windows :
+    // ailleurs, l'afficher ferait croire qu'elle y prend de la place.
+    let system = inside(&path_key(&m.windows), &root);
     let mut apps: Vec<App> = Vec::new();
     let mut places: HashSet<String> = HashSet::new();
     let mut push = |id: String, name: String, kind: Kind, publisher: Option<String>, dir: Option<String>, declared: Option<u64>, steam: Option<(u32, Option<i64>)>| {
         let k = dir.as_deref().map(key);
         match &k {
             Some(k) if !inside(k, &root) || !places.insert(k.clone()) => return,
+            None if !system => return,
             _ => {}
         }
         // Lancé en ce moment, sinon la date la plus récente entre Steam et Windows.
@@ -368,6 +373,17 @@ mod tests {
         let apps = collect(&m, &steam);
         let names: Vec<_> = apps.iter().map(|a| (a.name.as_str(), a.kind, a.last_used)).collect();
         assert_eq!(names, vec![("Alpha", Kind::Game, Some(5)), ("Sans dossier", Kind::Software, None)]);
+    }
+
+    #[test]
+    fn un_autre_disque_ne_montre_que_ses_applis() {
+        let mut m = machine();
+        m.root = PathBuf::from(r"D:\");
+        let mut ici = raw("d", "Sur D");
+        ici.install_location = Some(r"D:\Trucs\Sur D".into());
+        m.apps = vec![ici, raw("seul", "Sans dossier")];
+        let names: Vec<_> = collect(&m, &Steam::default()).into_iter().map(|a| a.name).collect();
+        assert_eq!(names, vec!["Sur D"]);
     }
 
     #[test]
