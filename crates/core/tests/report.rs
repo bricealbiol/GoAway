@@ -130,7 +130,8 @@ fn jeu_abandonne_a_examiner() {
 fn l_analyse_ne_modifie_rien() {
     fn snapshot(p: &Path, out: &mut Vec<(String, u64, SystemTime)>) {
         for e in fs::read_dir(p).unwrap().flatten() {
-            let m = e.metadata().unwrap();
+            // Pas `e.metadata()` : dans une liste, Windows donne parfois la date d'un dossier en retard.
+            let m = fs::metadata(e.path()).unwrap();
             out.push((e.path().to_string_lossy().into_owned(), m.len(), m.modified().unwrap()));
             if m.is_dir() {
                 snapshot(&e.path(), out);
