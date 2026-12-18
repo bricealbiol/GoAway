@@ -2,6 +2,16 @@
 
 Chaque titre est un numéro de version. GitHub publie une version dès que son numéro change dans `Cargo.toml`.
 
+## 0.5.0
+
+- La carte réunit les blocs d'une même marque ou d'une même application, avec leurs données.
+- Un clic sur un bloc montre ce qu'il contient, et on peut entrer dans ses dossiers.
+- Windows n'est plus un seul gros bloc : système, pilotes, mises à jour, plantages, points de restauration et dossiers illisibles sont séparés.
+- Les restes d'applications désinstallées ont leur bloc, dans « À examiner ».
+- La taille d'une application compte aussi ses données.
+- Le nettoyage signale les programmes qui laissent sans cesse le même gros fichier temporaire.
+- La courbe de l'espace libre est conservée d'une version à l'autre.
+
 ## 0.4.2
 
 - Désinstaller un module audio ne propose plus de jeter le dossier commun des modules (VST3, VST2, CLAP, AAX…).

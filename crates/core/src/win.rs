@@ -103,7 +103,7 @@ fn installed() -> Vec<RawApp> {
         let Ok(list) = RegKey::predef(hive).open_subkey_with_flags(PATH, KEY_READ | view) else { continue };
         for id in list.enum_keys().flatten() {
             let Ok(k) = list.open_subkey_with_flags(&id, KEY_READ | view) else { continue };
-            let text = |n: &str| k.get_value::<String, _>(n).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            let text = |n: &str| k.get_value::<String, _>(n).ok().map(|s| s.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string()).filter(|s| !s.is_empty());
             let number = |n: &str| k.get_value::<u32, _>(n).ok();
             let Some(name) = text("DisplayName") else { continue };
             let update = text("ReleaseType").is_some_and(|r| r.to_lowercase().contains("update") || r.to_lowercase().contains("hotfix"));

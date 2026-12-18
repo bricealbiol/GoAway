@@ -128,6 +128,12 @@ pub fn shared(folder: &str) -> bool {
     f.is_empty() || [SHARED, PLUGINS, TOOLS].iter().any(|l| l.contains(&f.as_str()))
 }
 
+/// Un dossier commun, mais pas le nom d'un éditeur : « Adobe » est les deux.
+pub fn shared_place(folder: &str) -> bool {
+    const MAKERS: &[&str] = &["adobe", "amd", "apple", "epic", "epicgames", "intel", "java", "mozilla", "nvidia", "nvidiacorporation", "steam", "unity"];
+    shared(folder) && !MAKERS.contains(&plain(folder).as_str())
+}
+
 /// « VST3 », « Plug-Ins »… : le dossier de personne en particulier.
 pub fn plugin_folder(folder: &str) -> bool {
     PLUGINS.contains(&plain(folder).as_str())
@@ -139,7 +145,7 @@ fn telling(name: &str) -> bool {
 }
 
 /// « Montage 2.1 (x64) » devient « Montage ».
-fn without_version(name: &str) -> String {
+pub fn without_version(name: &str) -> String {
     let name = name.split(['(', '[']).next().unwrap_or(name);
     let mut words: Vec<&str> = name.split_whitespace().collect();
     while words.len() > 1 {
@@ -156,12 +162,41 @@ fn without_version(name: &str) -> String {
     words.join(" ")
 }
 
+/// « Hypixel Studios Canada Inc. » devient « Hypixel Studios Canada ».
+pub fn brand(publisher: &str) -> String {
+    const LEGAL: &[&str] = &[
+        "inc",
+        "llc",
+        "llp",
+        "ltd",
+        "limited",
+        "gmbh",
+        "corp",
+        "corporation",
+        "co",
+        "sa",
+        "sas",
+        "sarl",
+        "ab",
+        "bv",
+        "srl",
+        "pbc",
+        "coltd",
+        "aps",
+        "ag",
+        "oy",
+        "kk",
+        "pty",
+        "plc",
+        "usa",
+    ];
+    let words = publisher.split([' ', ',']).filter(|w| !plain(w).is_empty() && !LEGAL.contains(&plain(w).as_str()));
+    words.collect::<Vec<_>>().join(" ")
+}
+
 /// « Hypixel Studios Canada Inc. » devient « hypixelstudioscanada ».
 fn publisher_folder(publisher: &str) -> String {
-    let words = publisher
-        .split([' ', ','])
-        .filter(|w| !["inc", "llc", "ltd", "limited", "gmbh", "corp", "corporation", "co", "sa", "sas", "sarl", "ab", "bv", "srl"].contains(&plain(w).as_str()));
-    plain(&words.collect::<String>())
+    plain(&brand(publisher))
 }
 
 #[derive(Debug, Clone)]
@@ -216,6 +251,14 @@ impl Names {
         (identifier || self.exact.iter().any(|n| close(n, &f) || close(&f, n))).then_some(Match::Close)
     }
 
+    /// Comme [`Names::matches`], pour dire à qui est un dossier. « Studio » ressemble à
+    /// « Studio Pro », mais peut être à n'importe qui : il faut au moins le nom entier.
+    pub fn owns(&self, folder: &str) -> Option<Match> {
+        let f = plain(folder);
+        let whole = folder.split('.').count() >= 3 || self.exact.iter().any(|n| f.starts_with(n.as_str()));
+        self.matches(folder).filter(|m| *m == Match::Exact || whole)
+    }
+
     /// « Éditeur\Appli » : dans le dossier de l'éditeur, « Éditeur Appli » s'écrit souvent « Appli ».
     pub fn matches_inside(&self, publisher: &str, folder: &str) -> Option<Match> {
         let joined = plain(publisher) + &plain(folder);
@@ -232,9 +275,15 @@ pub fn owner<'a>(apps: &'a [App], folder_key: &str, name: &str) -> Option<&'a Ap
     if let Some(a) = apps.iter().find(|a| a.key.as_deref().is_some_and(|k| inside_or_same(folder_key, k) || inside(k, folder_key))) {
         return Some(a);
     }
-    let named = apps.iter().filter_map(|a| Some((Names::of(a).matches(name)?, a)));
+    let named = apps.iter().filter_map(|a| Some((Names::of(a).owns(name)?, a)));
     // Le plus long nom gagne : « Studio Pro » avant « Studio ».
-    named.max_by_key(|(m, a)| (*m, std::cmp::Reverse(a.name.len()))).map(|(_, a)| a)
+    named.max_by_key(|(m, a)| (*m, a.name.len())).map(|(_, a)| a)
+}
+
+/// « Nacre » et « Nacre Europe » : le second nom commence par tous les mots du premier.
+pub fn same_start(short: &str, long: &str) -> bool {
+    let (s, l) = (words(short), words(long));
+    !s.is_empty() && l.starts_with(&s)
 }
 
 /// Découpe un nom en mots : « CitadelleGame », « Grand Tournoi 25 ».
@@ -362,6 +411,7 @@ mod tests {
             location: None,
             key: key.map(str::to_string),
             bytes: 0,
+            data: 0,
             size_from: SizeFrom::Unknown,
             last_used: None,
             use_from: UseFrom::Unknown,
@@ -457,5 +507,8 @@ mod tests {
         assert_eq!(owner(&apps, "c:/x/studio pro", "Studio Pro").map(|a| a.id.as_str()), Some("studio pro"));
         assert_eq!(owner(&apps, "c:/users/lea/appdata/local/zzz", "zzz").map(|a| a.id.as_str()), Some("autre"));
         assert!(owner(&apps, "c:/x/inconnu", "Inconnu").is_none());
+        // « Studio » tout court peut être à un autre programme du même genre.
+        assert_eq!(owner(&apps, "c:/x/studio pro 2", "Studio Pro 2").map(|a| a.id.as_str()), Some("studio pro"));
+        assert!(owner(&apps[1..], "c:/x/studio", "Studio").is_none());
     }
 }

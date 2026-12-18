@@ -7,7 +7,7 @@
 
 <script lang="ts">
   import { ago, isLow, shortDate, signed, size } from "../lib/format";
-  import type { Tile } from "../lib/treemap";
+  import { block, blocks, leaves, type Block, type Tile } from "../lib/treemap";
   import type { AppInfo, Item, Report } from "../lib/types";
   import AppPanel from "./AppPanel.svelte";
   import FolderPanel from "./FolderPanel.svelte";
@@ -24,9 +24,10 @@
   let { report, onapp, oncleanup, onuninstall, ondiscard }: Props = $props();
 
   let hovered = $state.raw<Tile | null>(null);
-  /** Bloc ouvert dans le panneau de droite, et la liste d'où l'on vient. */
+  /** Élément ouvert dans le panneau de droite. */
   let picked = $state("");
-  let group = $state.raw<{ title: string; ids: string[] } | null>(null);
+  /** Listes traversées pour y arriver : « 40 autres », puis « Nacre ». `flat` : déjà une marque. */
+  let trail = $state.raw<{ title: string; ids: string[]; flat: boolean }[]>([]);
 
   const of = (c: Category) => report.items.filter((i) => i.category === c);
   const sum = (c: Category) => of(c).reduce((t, i) => t + i.bytes, 0);
@@ -50,40 +51,46 @@
   };
   const readout = $derived.by(() => {
     if (!hovered) return review + removable > 0 ? `${size(removable + review)} récupérables, dont ${size(removable)} sans risque` : "Rien à récupérer sur ce disque";
-    const names = hovered.merged.slice(0, 4).map((i) => i.label).join(", ") + (hovered.merged.length > 4 ? "…" : "");
-    const what = hovered.merged.length ? names : hovered.label;
     const weight = `${size(hovered.bytes)}, ${percent(hovered.bytes)} du disque`;
+    if (isBrand(hovered)) return `${hovered.label}, ${hovered.merged.length} éléments : ${weight}`;
+    const names = hovered.merged.slice(0, 4).map((i) => i.short).join(", ") + (hovered.merged.length > 4 ? "…" : "");
     // Un nom de dossier seul ne dit pas d'où il vient.
-    return hovered.id.startsWith("sous:") ? `${hovered.detail} : ${weight}` : `${what} : ${weight}`;
+    return `${names || (hovered.id.startsWith("sous:") ? hovered.detail : hovered.label)} : ${weight}`;
   });
 
-  function open(t: Tile) {
-    if (t.merged.length) {
-      picked = "";
-      group = { title: `${t.merged.length} autres`, ids: t.merged.map((i) => i.id) };
-    } else {
-      group = null;
-      pick(t.id);
-    }
+  const isBrand = (b: Block) => b.id.startsWith("groupe:");
+  function open(b: Block) {
+    if (b.merged.length) trail = [...trail, { title: b.label, ids: leaves(b), flat: isBrand(b) }];
+    else if (b.id.startsWith("cache:")) oncleanup();
+    else picked = b.id;
   }
-  function pick(id: string) {
-    if (id.startsWith("cache:")) oncleanup();
-    else picked = id;
+  /** Depuis la carte, on repart du début. */
+  function start(b: Block) {
+    trail = [];
+    picked = "";
+    open(b);
   }
   function back() {
     if (picked) picked = "";
-    else group = null;
-    if (!group) picked = "";
+    else trail = trail.slice(0, -1);
   }
 
   const item = $derived(report.items.find((i) => i.id === picked));
   const app = $derived(picked.startsWith("app:") ? report.apps.find((a) => `app:${a.id}` === picked) : undefined);
-  const members = $derived(group ? report.items.filter((i) => group!.ids.includes(i.id)).sort((a, b) => b.bytes - a.bytes) : []);
+  const level = $derived(trail.at(-1));
+  const members = $derived.by(() => {
+    if (!level) return [];
+    const of = report.items.filter((i) => level.ids.includes(i.id));
+    return level.flat ? of.map(block).sort((a, b) => b.bytes - a.bytes) : blocks(of);
+  });
+  /** Où mène le bouton de retour. */
+  const before = $derived(picked ? level?.title : trail.at(-2)?.title);
 
   const toReview = $derived(
-    of("review").map((i) => {
-      const app = report.apps.find((a) => `app:${a.id}` === i.id);
-      return { ...i, app, note: app?.lastUsed ? `Pas utilisé depuis ${ago(app.lastUsed, report.at)}` : i.detail };
+    blocks(of("review")).map((b) => {
+      const app = report.apps.find((a) => `app:${a.id}` === b.id);
+      const note = b.merged.length ? `${b.merged.length} dossiers` : app?.lastUsed ? `Pas utilisé depuis ${ago(app.lastUsed, report.at)}` : b.detail;
+      return { b, app, note };
     }),
   );
 </script>
@@ -98,7 +105,7 @@
       <span class="readout muted num" title={hovered?.detail}>{readout}</span>
     </div>
     {#if shown.length}
-      <Treemap {items} free={hidden.free ? 0 : report.free} bind:hovered onopen={open} />
+      <Treemap {items} free={hidden.free ? 0 : report.free} bind:hovered onopen={start} />
     {:else}
       <p class="muted nothing">Tout est masqué. Cochez une catégorie ci-dessous pour la voir.</p>
     {/if}
@@ -115,16 +122,27 @@
     </ul>
   </main>
   <aside>
-    {#if item || app || group}
-      <button class="link back" onclick={back}>{picked && group ? `Retour aux ${group.title}` : "Retour au résumé"}</button>
+    {#if item || app || level}
+      <button class="link back" onclick={back}>{before ? `Retour à « ${before} »` : "Retour au résumé"}</button>
     {/if}
     {#if app}
       <AppPanel {app} {report} {onuninstall} />
     {:else if item}
       <FolderPanel {item} {report} onapp={(id) => (picked = `app:${id}`)} {ondiscard} />
-    {:else if group}
-      <h2 class="members">{group.title}</h2>
-      {#each members as i (i.id)}<div class="row"><button class="pick" title={i.detail} onclick={() => pick(i.id)}>{i.label}</button><span class="num">{size(i.bytes)}</span></div>{/each}
+    {:else if level}
+      <h2>{level.title}</h2>
+      <p class="hero total">{size(members.reduce((t, m) => t + m.bytes, 0))}</p>
+      {#if members.some((m) => report.items.find((i) => i.id === m.id)?.orphan)}
+        <p class="muted">GoAway n’a trouvé aucun programme qui se sert de ces dossiers, et rien n’y a changé depuis un mois. Ouvrez-les un par un avant de les jeter.</p>
+      {/if}
+      {#each members as m (m.id)}
+        <div class="row tall">
+          <button class="pick" title={m.detail} onclick={() => open(m)}>{m.label}{#if m.merged.length}<span class="small">{m.merged.length} éléments</span>{:else if level.flat}<span class="small">{m.detail ?? "Application"}</span>{/if}</button>
+          <span class="num">{size(m.bytes)}</span>
+        </div>
+      {:else}
+        <p class="muted">Il n’y a plus rien ici.</p>
+      {/each}
     {:else}
     <h2>Récupérable sans risque</h2>
     <p class="hero total">{size(removable)}</p>
@@ -135,10 +153,10 @@
 
     {#if toReview.length}
       <h2 class="next">À examiner</h2>
-      {#each toReview.slice(0, 3) as i (i.id)}
+      {#each toReview.slice(0, 3) as { b, app, note } (b.id)}
         <div class="row tall">
-          <span>{i.label}{#if i.note}<span class="small">{i.note}</span>{/if}</span>
-          {#if i.app}<button class="link num" onclick={() => onapp(i.app!.id)}>{size(i.bytes)}</button>{:else}<button class="link num" onclick={oncleanup}>{size(i.bytes)}</button>{/if}
+          <span>{b.label}{#if note}<span class="small">{note}</span>{/if}</span>
+          <button class="link num" onclick={() => (app ? onapp(app.id) : open(b))}>{size(b.bytes)}</button>
         </div>
       {/each}
     {/if}
@@ -151,7 +169,7 @@
       {#each report.trend.changes.slice(0, 4) as c (c.id)}
         <div class="change"><span class="dot" style:background={colors[c.category].bg}></span><span>{c.label}</span><span class="num">{signed(c.delta)}</span></div>
       {:else}
-        <p class="muted">Rien n’a grossi de façon notable.</p>
+        <p class="muted">{report.trend.detailed === false ? "GoAway découpe maintenant le disque plus finement. Il dira ce qui a grossi dès la prochaine analyse." : "Rien n’a grossi de façon notable."}</p>
       {/each}
     {:else}
       <p class="muted">C’est la première analyse. À la prochaine, GoAway dira ce qui a pris de la place entre les deux.</p>
@@ -169,8 +187,7 @@
   .readout { text-align: right; min-height: 20px; max-width: 60%; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .nothing { flex: 1; display: grid; place-items: center; min-height: 360px; border: 1px solid var(--line); border-radius: 3px; }
   .back { align-self: flex-start; margin-bottom: 12px; padding-top: 0; }
-  .members { margin-bottom: 8px; }
-  .pick { flex: 1; min-width: 0; padding: 8px 0; border: 0; background: none; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pick { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pick:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 14px; list-style: none; }
   .legend li { display: flex; align-items: center; gap: 8px; min-height: 24px; }

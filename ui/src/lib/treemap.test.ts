@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { layout, mergeSmall, readable, squarify, type Tile } from "./treemap";
+import { blocks, layout, leaves, mergeSmall, readable, squarify, type Tile } from "./treemap";
 import type { Category, Item } from "./types";
 
 const item = (id: string, bytes: number, category: Category = "apps"): Item => ({ id, label: id, bytes, category, detail: null, location: null });
@@ -75,5 +75,17 @@ describe("carte du disque", () => {
     expect(m.map((b) => [b.label, b.bytes])).toEqual([["a", 100], ["3 autres", 6]]);
     expect(mergeSmall([item("a", 100), item("b", 50), item("c", 6), item("d", 6)], 10).map((b) => b.label)).toEqual(["a", "b", "2 autres"]);
     expect(mergeSmall([item("a", 100), item("b", 3)], 10).map((b) => b.label)).toEqual(["a", "b"]);
+  });
+
+  it("réunit les éléments d'une même marque", () => {
+    const brand = (id: string, bytes: number, category: Category = "apps") => ({ ...item(id, bytes, category), group: "Nacre" });
+    const all = [brand("n1", 4), item("a", 10), brand("n2", 7), brand("jeu", 3, "games"), item("b", 1), item("c", 1), brand("n3", 1)];
+    const b = blocks(all);
+    // Seul dans sa catégorie, un élément garde son nom.
+    expect(b.map((x) => [x.label, x.bytes, x.merged.length])).toEqual([["Nacre", 12, 3], ["a", 10, 0], ["jeu", 3, 0], ["b", 1, 0], ["c", 1, 0]]);
+    expect(leaves(b[0]!)).toEqual(["n2", "n1", "n3"]);
+    // Une petite marque rejoint les autres petits blocs, sans perdre ses éléments.
+    const small = mergeSmall(all.filter((i) => i.category === "apps"), 13);
+    expect(small.flatMap(leaves).sort()).toEqual(["a", "b", "c", "n1", "n2", "n3"]);
   });
 });

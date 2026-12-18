@@ -2,6 +2,7 @@
   import { reveal } from "../lib/api";
   import { date, size } from "../lib/format";
   import type { AppInfo, Report } from "../lib/types";
+  import Contents from "./Contents.svelte";
 
   let { app, report, onuninstall }: { app: AppInfo; report: Report; onuninstall: (app: AppInfo) => void } = $props();
 
@@ -28,16 +29,18 @@
 </script>
 
 <h2>{app.name}</h2>
-<p class="hero total">{size(app.bytes)}</p>
+<p class="hero total">{size(app.bytes + (app.data ?? 0))}</p>
 <div class="row"><span>Type</span><span>{app.kind === "game" ? "Jeu" : "Logiciel"}</span></div>
 {#if app.publisher}<div class="row"><span>Éditeur</span><span class="value">{app.publisher}</span></div>{/if}
 <div class="row"><span>Dernière utilisation</span><span class="num">{app.lastUsed === null ? "Inconnue" : date(app.lastUsed)}</span></div>
 <p class="muted note">{source(app)}</p>
 {#if app.sizeFrom === "declared"}<p class="muted note">Taille annoncée par l’installateur : le dossier n’a pas été trouvé.</p>{/if}
 {#if data.length}
-  <h2 class="place">Données rangées ailleurs</h2>
+  <h2 class="place">Où va cette place</h2>
+  <div class="row"><span class="value left">L’application</span><span class="num">{size(app.bytes)}</span></div>
   {#each data as d (d.id)}<div class="row"><span class="value left">{d.detail}</span><span class="num">{size(d.bytes)}</span></div>{/each}
 {/if}
+{#if app.location && app.sizeFrom === "measured"}<Contents kind="app" id={app.id} />{/if}
 {#if app.location}
   <h2 class="place">Emplacement</h2>
   <p class="select-text">{#each app.location.split("\\") as part, i (i)}{#if i}\<wbr />{/if}{part}{/each}</p>

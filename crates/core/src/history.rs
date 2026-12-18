@@ -13,7 +13,7 @@ const DAY: i64 = 86_400;
 /// Les analyses plus anciennes ne servent plus : le fichier reste petit.
 const KEEP_DAYS: i64 = 400;
 /// À augmenter quand la répartition du disque change de découpage.
-const LAYOUT: i64 = 3;
+const LAYOUT: i64 = 4;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +38,9 @@ pub struct Trend {
     /// Date de l'analyse de comparaison. Absente à la première analyse.
     pub since: Option<i64>,
     pub free_delta: i64,
+    /// Faux si l'on sait combien de place a disparu, mais pas où : l'analyse de comparaison
+    /// découpait le disque autrement.
+    pub detailed: bool,
     pub changes: Vec<Change>,
 }
 
@@ -65,9 +68,9 @@ impl History {
              CREATE INDEX IF NOT EXISTS scans_by_date ON scans (drive, at);",
         )?;
         // Un dossier qui vient de recevoir son propre nom aurait l'air d'avoir grossi d'un
-        // coup : quand le découpage change, on repart de zéro.
+        // coup : quand le découpage change, on ne garde que la place libre.
         if layout != LAYOUT {
-            db.execute("DELETE FROM scans", [])?;
+            db.execute("DELETE FROM items", [])?;
             db.pragma_update(None, "user_version", LAYOUT)?;
         }
         Ok(History { db })
@@ -75,12 +78,13 @@ impl History {
 
     /// Compare avec le passé, puis enregistre l'analyse.
     pub fn record(&mut self, drive: &str, at: i64, free: u64, items: &[Item]) -> rusqlite::Result<Trend> {
-        // Une semaine d'écart si possible, sinon la plus ancienne analyse d'au moins une heure.
+        // Une analyse détaillée si possible, d'il y a une semaine, sinon la plus ancienne d'au
+        // moins une heure.
         let base: Option<(i64, i64, i64)> = self
             .db
             .query_row(
                 "SELECT id, at, free FROM scans WHERE drive = ?1 AND at <= ?3
-                 ORDER BY (at <= ?2) DESC, CASE WHEN at <= ?2 THEN -at ELSE at END LIMIT 1",
+                 ORDER BY EXISTS (SELECT 1 FROM items WHERE scan = scans.id) DESC, (at <= ?2) DESC, CASE WHEN at <= ?2 THEN -at ELSE at END LIMIT 1",
                 params![drive, at - 6 * DAY, at - 3600],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -91,8 +95,9 @@ impl History {
         if let Some((id, since, old_free)) = base {
             trend.since = Some(since);
             trend.free_delta = free as i64 - old_free;
+            trend.detailed = self.db.query_row("SELECT EXISTS (SELECT 1 FROM items WHERE scan = ?1)", [id], |r| r.get(0))?;
             let mut q = self.db.prepare("SELECT bytes FROM items WHERE scan = ?1 AND item = ?2")?;
-            for i in items {
+            for i in items.iter().filter(|_| trend.detailed) {
                 let before: i64 = q.query_row(params![id, i.id], |r| r.get(0)).unwrap_or(0);
                 let delta = i.bytes as i64 - before;
                 if delta >= MIN_GROWTH {
@@ -124,7 +129,7 @@ mod tests {
     const GO: u64 = 1024 * 1024 * 1024;
 
     fn item(id: &str, go: u64) -> Item {
-        Item { id: id.into(), label: id.into(), category: Category::Apps, bytes: go * GO, detail: None, location: None, app: None, orphan: false }
+        Item { id: id.into(), label: id.into(), category: Category::Apps, bytes: go * GO, detail: None, location: None, app: None, orphan: false, group: None }
     }
 
     #[test]
@@ -164,10 +169,17 @@ mod tests {
     fn l_historique_survit_a_la_fermeture() {
         let t = tempfile::tempdir().unwrap();
         let f = t.path().join("h.db");
-        History::open(&f).unwrap().record("C:", 10 * DAY, GO, &[]).unwrap();
-        assert_eq!(History::open(&f).unwrap().record("C:", 20 * DAY, GO, &[]).unwrap().points.len(), 2);
-        // Une version précédente découpait le disque autrement : on ne compare pas.
+        let record = |day: i64, free: u64, a: u64| History::open(&f).unwrap().record("C:", day * DAY, free * GO, &[item("a", a)]).unwrap();
+        record(10, 90, 1);
+        let t = record(20, 80, 5);
+        assert_eq!((t.points.len(), t.detailed, t.changes.len()), (2, true, 1));
+        // Une version précédente découpait le disque autrement : on sait combien de place a
+        // disparu, mais pas où.
         Connection::open(&f).unwrap().pragma_update(None, "user_version", 0).unwrap();
-        assert_eq!(History::open(&f).unwrap().record("C:", 30 * DAY, GO, &[]).unwrap().since, None);
+        let t = record(30, 70, 9);
+        assert_eq!((t.since, t.free_delta, t.detailed, t.changes.len()), (Some(20 * DAY), -10 * GO as i64, false, 0));
+        // Dès la suivante, le détail revient.
+        let t = record(31, 60, 12);
+        assert_eq!((t.since, t.detailed, t.changes[0].delta), (Some(30 * DAY), true, 3 * GO as i64));
     }
 }

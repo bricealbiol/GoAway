@@ -2,6 +2,7 @@
   import { reveal } from "../lib/api";
   import { size } from "../lib/format";
   import type { Item, Report } from "../lib/types";
+  import Contents from "./Contents.svelte";
 
   interface Props {
     item: Item;
@@ -13,6 +14,8 @@
 
   let failed = $state("");
   const app = $derived(report.apps.find((a) => a.id === item.app));
+  /** Ces blocs réunissent plusieurs dossiers : en montrer un seul tromperait. */
+  const several = $derived(["donnees-applis", "autres-programmes"].includes(item.id));
 
   async function open() {
     failed = "";
@@ -34,6 +37,9 @@
   <p class="muted">Regardez dedans avant : un jeu peut y avoir laissé vos sauvegardes.</p>
 {:else if item.id.startsWith("sous:")}
   <p class="muted">GoAway ne peut pas dire à coup sûr qui se sert de ce dossier. Il le compte, mais n’y touche pas.</p>
+{/if}
+{#if item.location && !several}
+  <Contents kind="item" id={item.id} />
 {/if}
 {#if item.location}
   <h2 class="place">Emplacement</h2>

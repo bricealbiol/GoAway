@@ -1,4 +1,4 @@
-import type { Drive, Leftover, Outcome, Progress, Removed, Report } from "./types";
+import type { Contents, Drive, Leftover, Outcome, Progress, Removed, Report } from "./types";
 
 /** Vrai dans l'application, faux dans un navigateur ordinaire. */
 export const inApp = "__TAURI_INTERNALS__" in window;
@@ -32,6 +32,8 @@ export const emptyBin = () => call<Removed>("empty_bin");
 export const checkUpdate = () => call<{ version: string; notes: string | null } | null>("check_update");
 /** Télécharge et installe la nouvelle version : GoAway se ferme, puis se rouvre. */
 export const installUpdate = () => call<void>("install_update");
+/** Ce que contient un bloc. `trail` : les sous-dossiers où l'on est entré. */
+export const contents = (kind: "app" | "item", id: string, trail: string[]) => call<Contents>("contents", { kind, id, trail });
 /** Ouvre l'Explorateur sur un dossier du dernier rapport. */
 export const reveal = (kind: "app" | "cache" | "item", id: string) => call<void>("reveal", { kind, id });
 

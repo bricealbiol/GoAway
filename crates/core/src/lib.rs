@@ -7,6 +7,7 @@ pub mod accounting;
 pub mod apps;
 pub mod caches;
 pub mod history;
+pub mod inside;
 pub mod key;
 pub mod launches;
 pub mod list;
@@ -96,9 +97,11 @@ pub fn after_cleaning(report: &mut serde_json::Value, caches: &[Cache], free: u6
     for c in caches.iter().filter(|c| c.removable > 0) {
         items.push(serde_json::to_value(accounting::cache_item(c)).ok()?);
     }
-    // Comme dans l'analyse, Windows est ce qui reste : la somme reste juste.
-    let others: u64 = items.iter().filter(|i| i["id"] != "windows" && i["id"] != "protege").map(bytes).sum();
-    if let Some(rest) = items.iter_mut().find(|i| i["id"] == "windows" || i["id"] == "protege") {
+    // Comme dans l'analyse, l'illisible est ce qui reste : la somme reste juste. Avant la
+    // 0.5.0, il était compté avec « windows ».
+    let rest = |i: &serde_json::Value| i["id"] == "protege" || i["id"] == "windows";
+    let others: u64 = items.iter().filter(|i| !rest(i)).map(bytes).sum();
+    if let Some(rest) = items.iter_mut().find(|i| rest(i)) {
         rest["bytes"] = used.saturating_sub(others).into();
     }
     items.sort_by_key(|i| std::cmp::Reverse(bytes(i)));

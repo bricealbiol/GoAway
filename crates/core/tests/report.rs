@@ -102,8 +102,8 @@ fn chaque_octet_est_compte_une_fois() {
     assert_eq!(mo(&r, "compte"), Some(1));
     assert_eq!(mo(&r, "racine:projets"), Some(20));
     assert_eq!(mo(&r, "memoire-virtuelle"), Some(800));
-    // Windows (900) et ce qu'on ne peut pas lire (1 000).
-    assert_eq!(mo(&r, "windows"), Some(1900));
+    // Windows, et à part ce qu'on ne peut pas lire.
+    assert_eq!((mo(&r, "windows-systeme"), mo(&r, "protege")), (Some(900), Some(1000)));
 }
 
 #[test]
@@ -133,6 +133,89 @@ fn les_gros_dossiers_partages_sont_detailles() {
     assert_eq!(mo(&r, "compte"), Some(1));
     let medal = r.items.iter().find(|i| i.label == "Medal").unwrap();
     assert!(Path::new(medal.location.as_ref().unwrap()).is_dir());
+}
+
+#[test]
+fn les_blocs_d_une_meme_marque_vont_ensemble() {
+    let t = tempfile::tempdir().unwrap();
+    let mut m = fake_pc(t.path());
+    let pf = t.path().join("Program Files");
+    for p in [
+        pf.join("Nacre/Son/a"),
+        pf.join("Nacre/Image/a"),
+        m.local.join("Nacre"),
+        m.program_data.join("Nacre Corporation"),
+        // Une appli et ses données.
+        pf.join("Lampe/a"),
+        m.roaming.join("app.auteur.lampe"),
+        m.local.join("Lampe"),
+        // Un jeu et ses données.
+        pf.join("Tournoi/a"),
+        m.local.join("Tournoi"),
+        // Le même inconnu à deux endroits, puis un inconnu seul.
+        m.local.join("Mystere"),
+        m.roaming.join("Mystere"),
+        m.roaming.join("Seul"),
+    ] {
+        file(&p.join("x"), 110);
+    }
+    m.free -= 12 * 110 * MO;
+    let raw = |name: &str, maker: &str, dir: &str| RawApp {
+        id: name.into(),
+        name: name.into(),
+        publisher: Some(maker.into()),
+        install_location: Some(pf.join(dir).to_string_lossy().into_owned()),
+        ..RawApp::default()
+    };
+    m.apps.extend([
+        raw("Son", "Nacre Corporation", "Nacre/Son"),
+        raw("Image", "Nacre Corporation", "Nacre/Image"),
+        raw("Lampe version 2.1", "Atelier B.V.", "Lampe"),
+        raw("Tournoi", "Mojang AB", "Tournoi"),
+    ]);
+    let r = analyse(&m, &Progress::default(), None).unwrap();
+    assert_eq!(r.items.iter().map(|i| i.bytes).sum::<u64>(), m.total - m.free);
+    let group = |name: &str| {
+        let of: Vec<_> = r.items.iter().filter(|i| i.group.as_deref() == Some(name)).collect();
+        (of.len(), of.iter().all(|i| i.category == Category::Games))
+    };
+    assert_eq!(group("Nacre"), (4, false), "{:#?}", r.items);
+    assert_eq!(group("Lampe"), (3, false));
+    assert_eq!(group("Tournoi"), (2, true));
+    assert_eq!(group("Mystere"), (2, false));
+    assert!(r.items.iter().filter(|i| i.label == "Seul").all(|i| i.group.is_none() && !i.orphan));
+    assert_eq!(r.apps.iter().find(|a| a.name.starts_with("Lampe")).map(|a| (a.bytes / MO, a.data / MO)), Some((110, 220)));
+
+    // Un mois plus tard, les dossiers sans programme deviennent des restes à examiner.
+    m.now += 40 * 86_400;
+    let r = analyse(&m, &Progress::default(), None).unwrap();
+    let remains: Vec<_> = r.items.iter().filter(|i| i.group.as_deref() == Some("Restes d’applications")).map(|i| (i.label.as_str(), i.category)).collect();
+    assert_eq!(remains.iter().map(|r| r.0).collect::<Vec<_>>(), vec!["Mystere", "Mystere", "Seul"]);
+    assert!(remains.iter().all(|r| r.1 == Category::Review));
+}
+
+#[test]
+fn windows_est_detaille() {
+    let t = tempfile::tempdir().unwrap();
+    let mut m = fake_pc(t.path());
+    let w = &m.windows;
+    for (p, mo) in [
+        ("System32/DriverStore/FileRepository/x/a", 300),
+        ("WinSxS/ancien/a", 200),
+        ("Installer/a.msi", 40),
+        ("LiveKernelReports/a.dmp", 60),
+        ("MEMORY.DMP", 500),
+        ("Minidump/a", 1),
+    ] {
+        file(&w.join(p), mo);
+    }
+    file(&t.path().join("$WinREAgent/x"), 10);
+    m.free -= 1111 * MO;
+    let r = analyse(&m, &Progress::default(), None).unwrap();
+    assert_eq!(r.items.iter().map(|i| i.bytes).sum::<u64>(), m.total - m.free);
+    let parts = ["pilotes", "reserve", "installateurs", "plantages", "systeme", "niveau"].map(|p| mo(&r, &format!("windows-{p}")));
+    assert_eq!(parts, [Some(300), Some(200), Some(40), Some(561), Some(900), Some(10)]);
+    assert_eq!(mo(&r, "protege"), Some(1000));
 }
 
 #[cfg(unix)]
@@ -233,7 +316,7 @@ fn un_disque_sans_windows() {
     file(&d.path().join("Films/a.mkv"), 300);
     let m = Machine { root: d.path().into(), total: 1000 * MO, free: 600 * MO, ..fake_pc(c.path()) };
     let r = analyse(&m, &Progress::default(), None).unwrap();
-    assert_eq!((mo(&r, "racine:films"), mo(&r, "protege"), mo(&r, "windows")), (Some(300), Some(100), None));
+    assert_eq!((mo(&r, "racine:films"), mo(&r, "protege"), mo(&r, "windows-systeme")), (Some(300), Some(100), None));
     // Les applis et les caches de C: ne concernent pas ce disque.
     assert!(r.apps.is_empty() && r.caches.is_empty(), "{:?}", r.apps);
 }
