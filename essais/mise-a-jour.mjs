@@ -29,7 +29,7 @@ try {
     if (i > 180) throw new Error("GoAway ne s'ouvre pas.");
     await sleep(1000);
   }
-  const page = browser.contexts()[0].pages()[0];
+  const page = browser.contexts()[0].pages()[0] ?? (await browser.contexts()[0].waitForEvent("page"));
   const shot = async (name) => {
     const image = await page.screenshot({ type: "jpeg", quality: 60 });
     for (const line of image.toString("base64").match(/.{1,4000}/g)) console.log(`@@${name}@@${line}`);
