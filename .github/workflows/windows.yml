@@ -36,7 +36,12 @@ jobs:
       - name: Moteur
         run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test -p goaway-core -p goaway-clean
+      # Les faux PC pèsent plusieurs Go : sur D:, car C: est presque plein sur ces machines.
+      - name: Essais du moteur
+        run: cargo test -p goaway-core -p goaway-clean -- --test-threads=2
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
 
       # Avec la clé de signature, la version peut être proposée aux GoAway déjà installés.
       # Sans elle, l'installateur est fabriqué quand même.
