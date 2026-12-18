@@ -272,9 +272,22 @@ impl Names {
 
 /// À quelle application installée appartient ce dossier ? `None` si aucune ne lui ressemble.
 pub fn owner<'a>(apps: &'a [App], folder_key: &str, name: &str) -> Option<&'a App> {
-    if let Some(a) = apps.iter().find(|a| a.key.as_deref().is_some_and(|k| inside_or_same(folder_key, k) || inside(k, folder_key))) {
+    if let Some(a) = apps.iter().find(|a| a.key.as_deref().is_some_and(|k| inside_or_same(folder_key, k))) {
         return Some(a);
     }
+    // Une application est rangée dedans : le dossier est à elle, sauf s'il est commun ou si
+    // d'autres y sont aussi.
+    let mut within = apps.iter().filter(|a| a.key.as_deref().is_some_and(|k| inside(k, folder_key)));
+    match (within.next(), within.next()) {
+        (Some(a), None) if !shared(name) => return Some(a),
+        (Some(_), _) => return None,
+        _ => {}
+    }
+    named(apps, name)
+}
+
+/// L'application dont le nom ressemble le plus à celui-ci.
+pub fn named<'a>(apps: &'a [App], name: &str) -> Option<&'a App> {
     let named = apps.iter().filter_map(|a| Some((Names::of(a).owns(name)?, a)));
     // Le plus long nom gagne : « Studio Pro » avant « Studio ».
     named.max_by_key(|(m, a)| (*m, a.name.len())).map(|(_, a)| a)
@@ -507,6 +520,11 @@ mod tests {
         assert_eq!(owner(&apps, "c:/x/studio pro", "Studio Pro").map(|a| a.id.as_str()), Some("studio pro"));
         assert_eq!(owner(&apps, "c:/users/lea/appdata/local/zzz", "zzz").map(|a| a.id.as_str()), Some("autre"));
         assert!(owner(&apps, "c:/x/inconnu", "Inconnu").is_none());
+        // Un dossier commun, ou partagé par deux applications, n'est à aucune des deux.
+        let vst = [app("Reverbe", None, Some("c:/common files/vst3/reverbe"))];
+        assert!(owner(&vst, "c:/common files/vst3", "VST3").is_none());
+        let two = [app("Son", None, Some("c:/nacre/son")), app("Image", None, Some("c:/nacre/image"))];
+        assert!(owner(&two, "c:/nacre", "Nacre").is_none());
         // « Studio » tout court peut être à un autre programme du même genre.
         assert_eq!(owner(&apps, "c:/x/studio pro 2", "Studio Pro 2").map(|a| a.id.as_str()), Some("studio pro"));
         assert!(owner(&apps[1..], "c:/x/studio", "Studio").is_none());

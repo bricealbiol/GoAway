@@ -99,7 +99,7 @@
           <label class="line"><input type="checkbox" checked={!keep[b.label] && !off[c.id]} disabled={busy || off[c.id]} onchange={(e) => (keep[b.label] = !e.currentTarget.checked)} /><span class="file" title={b.label}>{b.label}</span><span class="num muted amount">{size(b.bytes)}</span></label>
         {/each}
       {/if}
-      {#if c.alike}<p class="pick">{count(c.alike.count)} fichiers d’environ {size(c.alike.bytes / c.alike.count)} chacun, soit {size(c.alike.bytes)} : un même programme en laisse sans doute un à chaque fois. Ils reviendront tant qu’il sera utilisé.</p>{/if}
+      {#if c.alike}<p class="pick">{count(c.alike.count)} éléments d’environ {size(c.alike.bytes / c.alike.count)} chacun, soit {size(c.alike.bytes)} : un même programme en laisse sans doute un à chaque lancement, et ils reviendront.{#if c.alike.sample} Le plus gros fichier s’y appelle <b class="select-text">{c.alike.sample}</b> : son nom peut désigner le responsable.{/if}</p>{/if}
       <p class="muted advice">{c.advice}{#if c.location}&nbsp;<button class="link" onclick={() => show(c)}>Ouvrir le dossier</button>{/if}</p>
       {#if c.id === "corbeille"}<button class="btn bin" disabled={busy} onclick={onemptybin}>Vider la corbeille</button>{/if}
     </div>

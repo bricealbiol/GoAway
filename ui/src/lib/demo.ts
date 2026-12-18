@@ -43,7 +43,7 @@ const caches: Cache[] = [
   cache("corbeille", "Corbeille", "Fichiers déjà jetés", false, [["Contenu de la corbeille", 1.8, true]]),
 ];
 
-caches.find((c) => c.id === "temporaires")!.alike = { count: 14, bytes: 2.4 * GO };
+caches.find((c) => c.id === "temporaires")!.alike = { count: 14, bytes: 2.4 * GO, sample: "moteur-video.dll" };
 caches.find((c) => c.id === "temporaires")!.biggest = ([["Clips", 4.1], ["Export vidéo", 1.6], ["{3F2504E0-4F89-11D3-9A0C-0305E82C3301}", 0.4]] as const).map(([label, go]) => ({ label, bytes: go * GO, removable: true }));
 
 const it = (id: string, label: string, category: Category, go: number, detail: string | null = null): Item => ({ id, label, category, bytes: go * GO, detail, location: null });

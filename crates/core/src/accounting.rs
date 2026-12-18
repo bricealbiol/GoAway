@@ -117,12 +117,17 @@ fn folder_label(f: UserFolder) -> (&'static str, &'static str) {
     }
 }
 
+/// Dossiers où tous les éditeurs rangent leurs modules audio.
+const AUDIO: &[&str] = &["vst", "vst2", "vst3", "vstplugins", "clap", "aax"];
+
 /// Nom lisible d'un dossier rangé dans un dossier qui en regroupe d'autres.
 /// `None` si `parent` contient directement les données d'une application.
 fn name_inside(parent: &str, name: &str) -> Option<String> {
     match parent {
         "programs" | "common files" => Some(name.to_string()),
         "microsoft" => Some(format!("Microsoft {name}")),
+        // « Reverbe.vst3 »
+        p if AUDIO.contains(&p) => Some(name.rsplit_once('.').map_or(name, |(n, _)| n).to_string()),
         // Applications du Store : « Éditeur.Nom_8wekyb3d8bbwe ».
         "packages" => Some(name.split('_').next().unwrap_or(name).rsplit('.').next().unwrap_or(name).to_string()),
         _ => None,
@@ -141,9 +146,11 @@ fn detail(out: &mut Vec<Claim>, dir: &Dir, path: &Path, shown: &str, category: C
         }
         if name_inside(last(&key), "").is_some() {
             detail(out, d, &path, &shown, category, skip);
-            continue;
+            if !AUDIO.contains(&last(&key)) {
+                continue;
+            }
         }
-        let label = name_inside(&group, &name).unwrap_or_else(|| name.to_string());
+        let label = if AUDIO.contains(&last(&key)) { "Modules audio".into() } else { name_inside(&group, &name).unwrap_or_else(|| name.to_string()) };
         out.push(Claim { id: format!("sous:{key}"), key, label, category, detail: Some(shown), location: Some(path.to_string_lossy().into_owned()) });
     }
 }
@@ -242,7 +249,7 @@ fn find_owners(items: &mut BTreeMap<String, Item>, m: &Machine, apps: &[App], kn
             item.label = a.name.clone();
         }
         // « Microsoft\Edge » se lit « Microsoft Edge ».
-        let owner = store.or_else(|| names::owner(apps, key, &name)).or_else(|| names::owner(apps, key, &item.label));
+        let owner = store.or_else(|| names::owner(apps, key, &name)).or_else(|| names::named(apps, &item.label));
         item.app = owner.map(|a| a.id.clone());
         item.orphan = item.app.is_none() && item.location.as_deref().is_some_and(|l| names::orphan(m, known, Path::new(l)));
         if item.orphan {

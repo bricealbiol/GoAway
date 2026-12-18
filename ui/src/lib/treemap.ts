@@ -96,11 +96,16 @@ export function blocks(items: Item[]): Block[] {
 /** Identifiants des éléments du rapport que réunit un bloc. */
 export const leaves = (b: Block): string[] => (b.merged.length ? b.merged.flatMap(leaves) : [b.id]);
 
-/** Regroupe les petits éléments d'une catégorie, jusqu'à ce que chaque bloc soit lisible. */
-export function mergeSmall(items: Item[], minBytes: number): Block[] {
+/**
+ * Regroupe les petits éléments d'une catégorie, jusqu'à ce que chaque bloc soit lisible.
+ * `atLeast` : nombre d'éléments à réunir même s'ils sont assez gros.
+ */
+export function mergeSmall(items: Item[], minBytes: number, atLeast = 0): Block[] {
   const sorted = blocks(items);
   let cut = sorted.findIndex((i) => i.bytes < minBytes);
-  if (cut === -1 || sorted.length - cut < 2) return sorted;
+  if (cut === -1) cut = sorted.length;
+  cut = Math.max(0, Math.min(cut, sorted.length - atLeast));
+  if (sorted.length - cut < 2) return sorted;
   // Le groupe « autres » doit lui-même être assez grand pour se lire.
   while (cut > 1 && sum(sorted.slice(cut)) < minBytes) cut--;
   const rest = sorted.slice(cut);
@@ -147,6 +152,17 @@ export function readable(t: Tile): boolean {
   return t.h >= ONE_LINE && t.w >= textWidth(`${t.short}, 9,9 Go`);
 }
 
+/** En dessous, un bloc a l'air d'un trait oublié là. */
+const THIN = 10;
+const thin = (b: Rect) => Math.min(b.w, b.h) < THIN;
+
+/** Noms lisibles d'abord, puis formes proches du carré. `all` : poids de l'ensemble. */
+const score = (tiles: Tile[], all: number) =>
+  tiles.reduce((t, b) => {
+    const ratio = Math.max(b.w / b.h, b.h / b.w);
+    return t + (readable(b) ? 1 + b.bytes / all : 0) - Math.max(0, ratio - 4) * 0.05 - (thin(b) ? 3 : 0);
+  }, 0);
+
 /** Parmi plusieurs découpages, garde celui où le plus de noms se lisent. */
 function arrange(list: Block[], r: Rect): Tile[] {
   const sorted = [...list].sort((a, b) => b.bytes - a.bytes);
@@ -172,15 +188,44 @@ function arrange(list: Block[], r: Rect): Tile[] {
       tries.push([...squarify(named, halves[0]!), { ...others, ...place(halves[1]!) }]);
     }
   }
-  const score = (tiles: Tile[]) =>
-    tiles.reduce((t, b) => {
-      const ratio = Math.max(b.w / b.h, b.h / b.w);
-      return t + (readable(b) ? 1 + b.bytes / all : 0) - Math.max(0, ratio - 4) * 0.05 - (Math.min(b.w, b.h) < 10 ? 3 : 0);
-    }, 0);
+  return top(tries, all);
+}
+
+/** Le meilleur des découpages. À égalité, le premier l'emporte. */
+function top(tries: Tile[][], all: number): Tile[] {
   let best = tries[0]!;
-  // À égalité, le premier (le plus carré) l'emporte.
-  for (const t of tries) if (score(t) > score(best) + 1e-6) best = t;
+  let most = score(best, all);
+  for (const t of tries.slice(1)) {
+    const s = score(t, all);
+    if (s > most + 1e-6) [best, most] = [t, s];
+  }
   return best;
+}
+
+type Group = { blocks: Block[]; bytes: number };
+/** Toutes les façons de couper un rectangle en deux, encore et encore, entre quelques groupes. */
+function cuts(groups: Group[], r: Rect): (Group & Rect)[][] {
+  if (groups.length === 1) return [[{ ...groups[0]!, ...place(r) }]];
+  const out: (Group & Rect)[][] = [];
+  // Le premier groupe reste du premier côté : l'ordre miroir n'apporte rien.
+  for (let mask = 0; mask < 1 << (groups.length - 1); mask++) {
+    const a = groups.filter((_, i) => i === 0 || mask & (1 << (i - 1)));
+    const b = groups.filter((g) => !a.includes(g));
+    if (!b.length) continue;
+    for (const down of [true, false]) {
+      const [x, y] = strips([{ bytes: sum(a) }, { bytes: sum(b) }], r, down);
+      for (const p of cuts(a, x!)) for (const q of cuts(b, y!)) out.push([...p, ...q]);
+    }
+  }
+  return out;
+}
+
+/** Place les catégories, puis leurs blocs, en essayant les découpages aux formes les plus régulières. */
+function arrangeGroups(groups: Group[], r: Rect): Tile[] {
+  if (!groups.length || r.w <= 0 || r.h <= 0) return [];
+  const stretch = (c: Rect[]) => c.reduce((t, g) => t + Math.max(g.w / g.h, g.h / g.w), 0);
+  const tries = [squarify(groups, r), ...cuts(groups, r).map((c) => ({ c, s: stretch(c) })).sort((a, b) => a.s - b.s).slice(0, 8).map((x) => x.c)];
+  return top(tries.map((c) => c.flatMap((g) => arrange(g.blocks, g))), sum(groups));
 }
 
 /**
@@ -188,19 +233,34 @@ function arrange(list: Block[], r: Rect): Tile[] {
  * à gauche, le reste, regroupé par catégorie. Les surfaces sont exactes.
  */
 export function layout(items: Item[], free: number, width: number, height: number): Tile[] {
+  /** Nombre de petits blocs à réunir de force, par catégorie. */
+  const forced: Partial<Record<Category | "free", number>> = {};
+  for (let turn = 0; ; turn++) {
+    const tiles = attempt(items, free, width, height, forced);
+    // Un trait reste : mieux vaut le réunir avec le bloc voisin de sa catégorie.
+    const lines = tiles.filter((t) => thin(t) && t.category !== "free" && tiles.filter((o) => o.category === t.category).length > 1);
+    if (!lines.length || turn === 3) return tiles;
+    for (const c of new Set(lines.map((t) => t.category))) {
+      const before = tiles.find((t) => t.id === `autres:${c}`)?.merged.length ?? 1;
+      forced[c] = before + 1;
+    }
+  }
+}
+
+function attempt(items: Item[], free: number, width: number, height: number, forced: Partial<Record<Category | "free", number>>): Tile[] {
   const total = sum(items) + free;
   if (!total || width <= 0 || height <= 0) return [];
   const perByte = (width * height) / total;
   const minBytes = MIN_AREA / perByte;
   const of = (c: Category) => items.filter((i) => i.category === c);
 
-  const cleanable = gather([mergeSmall(of("removable"), minBytes), mergeSmall(of("review"), minBytes)].filter((g) => g.length), minBytes);
+  const cleanable = gather([mergeSmall(of("removable"), minBytes, forced.removable), mergeSmall(of("review"), minBytes, forced.review)].filter((g) => g.length), minBytes);
   const right: Block[][] = [
     free > 0 ? [{ id: "free", label: "Libre", short: "Libre", bytes: free, category: "free" as const, detail: null, merged: [] }] : [],
     ...cleanable.sort((a, b) => sum(b) - sum(a)),
   ].filter((g) => g.length);
   const rightBytes = sum(right.flat());
-  const kept = (["games", "windows", "files", "apps"] as const).map((c) => mergeSmall(of(c), minBytes)).filter((g) => g.length);
+  const kept = (["games", "windows", "files", "apps"] as const).map((c) => mergeSmall(of(c), minBytes, forced[c])).filter((g) => g.length);
 
   // Colonne trop étroite : on lui ajoute des petits blocs voisins plutôt que de tricher sur les surfaces.
   const filler: Block[] = [];
@@ -220,6 +280,5 @@ export function layout(items: Item[], free: number, width: number, height: numbe
   if (filler.length) tiles.push(...arrange(filler, { x: width - cw, y: rightHeight, w: cw, h: height - rightHeight }));
 
   const groups = groupsOf(gather(kept.map((g) => g.filter((b) => !filler.includes(b))).filter((g) => g.length), 6 * minBytes));
-  for (const g of squarify(groups, { x: 0, y: 0, w: width - cw, h: height })) tiles.push(...arrange(g.blocks, g));
-  return tiles;
+  return [...tiles, ...arrangeGroups(groups, { x: 0, y: 0, w: width - cw, h: height })];
 }

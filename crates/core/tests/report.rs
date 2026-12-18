@@ -194,6 +194,29 @@ fn les_blocs_d_une_meme_marque_vont_ensemble() {
     assert!(remains.iter().all(|r| r.1 == Category::Review));
 }
 
+/// Un module audio rangé dans le dossier commun ne doit pas hériter de ceux des autres.
+#[test]
+fn les_modules_audio_ont_chacun_leur_bloc() {
+    let t = tempfile::tempdir().unwrap();
+    let mut m = fake_pc(t.path());
+    let vst = t.path().join("Program Files/Common Files/VST3");
+    file(&vst.join("Choeur.vst3/Contents/x"), 400);
+    file(&vst.join("Petit.vst3/x"), 120);
+    file(&vst.join("Mini.vst3/x"), 10);
+    file(&vst.join("Studio Son/Echo/x"), 30);
+    m.free -= 560 * MO;
+    let raw = |name: &str, dir: std::path::PathBuf| RawApp { id: name.into(), name: name.into(), install_location: Some(dir.to_string_lossy().into_owned()), ..RawApp::default() };
+    m.apps.extend([raw("Echo", vst.join("Studio Son")), raw("Choeur version 1.1", vst.clone())]);
+    let r = analyse(&m, &Progress::default(), None).unwrap();
+    assert_eq!(r.items.iter().map(|i| i.bytes).sum::<u64>(), m.total - m.free);
+    let get = |label: &str| r.items.iter().find(|i| i.label == label).map(|i| (i.bytes / MO, i.app.as_deref()));
+    assert_eq!(get("Choeur"), Some((400, Some("reg:choeur version 1.1"))));
+    assert_eq!(get("Petit"), Some((120, None)));
+    assert_eq!(get("Modules audio"), Some((10, None)));
+    assert_eq!(get("Echo"), Some((30, None)));
+    assert_eq!(r.apps.iter().find(|a| a.name == "Echo").map(|a| a.data), Some(0));
+}
+
 #[test]
 fn windows_est_detaille() {
     let t = tempfile::tempdir().unwrap();

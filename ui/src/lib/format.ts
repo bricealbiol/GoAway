@@ -39,6 +39,8 @@ const jourLocal = (unix: number) => {
   return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / (DAY * 1000);
 };
 
+export const sameDay = (a: number, b: number) => jourLocal(a) === jourLocal(b);
+
 /** « Aujourd’hui », « Hier », « 6 semaines », « 8 mois ». */
 export function ago(unix: number, now: number): string {
   const jours = Math.max(0, jourLocal(now) - jourLocal(unix));

@@ -66,8 +66,8 @@ export interface Cache {
   lines: Line[];
   /** Plus gros éléments, quand leur nom aide à décider. Absent des anciens rapports. */
   biggest?: Line[];
-  /** Beaucoup de gros fichiers de la même taille. */
-  alike?: { count: number; bytes: number } | null;
+  /** Beaucoup de gros éléments de la même taille, et le plus gros fichier de l'un d'eux. */
+  alike?: { count: number; bytes: number; sample?: string | null } | null;
 }
 
 /** Ce que contient un dossier. */

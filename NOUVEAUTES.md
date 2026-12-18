@@ -2,6 +2,12 @@
 
 Chaque titre est un numéro de version. GitHub publie une version dès que son numéro change dans `Cargo.toml`.
 
+## 0.5.1
+
+- Le dossier commun des modules audio n'est plus attribué à l'une des applications rangées dedans : chaque gros module a son bloc.
+- La carte choisit mieux la place de chaque catégorie, et ne laisse plus de trait à la place d'un tout petit bloc.
+- Le nettoyage signale aussi les séries de dossiers temporaires semblables, et le nom du fichier qui peut désigner leur programme.
+
 ## 0.5.0
 
 - La carte réunit les blocs d'une même marque ou d'une même application, avec leurs données.

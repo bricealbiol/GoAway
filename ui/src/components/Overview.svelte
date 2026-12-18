@@ -6,7 +6,7 @@
 </script>
 
 <script lang="ts">
-  import { ago, isLow, shortDate, signed, size } from "../lib/format";
+  import { ago, isLow, sameDay, shortDate, signed, size, time } from "../lib/format";
   import { block, blocks, leaves, type Block, type Tile } from "../lib/treemap";
   import type { AppInfo, Item, Report } from "../lib/types";
   import AppPanel from "./AppPanel.svelte";
@@ -162,7 +162,7 @@
     {/if}
 
     <h2 class="next between">
-      {#if report.trend.since !== null}Depuis le {shortDate(report.trend.since)}<span class="num">{signed(report.trend.freeDelta)} libres</span>{:else}Ce qui grossit{/if}
+      {#if report.trend.since !== null}Depuis {sameDay(report.trend.since, report.at) ? time(report.trend.since) : `le ${shortDate(report.trend.since)}`}<span class="num">{signed(report.trend.freeDelta)} libres</span>{:else}Ce qui grossit{/if}
     </h2>
     {#if report.trend.since !== null}
       <Sparkline points={report.trend.points} since={report.trend.since} />

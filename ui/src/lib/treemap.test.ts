@@ -61,6 +61,17 @@ describe("carte du disque", () => {
     for (const t of check(items, 75, 1538, 756)) expect(Math.min(t.w, t.h), t.label).toBeGreaterThan(8);
   });
 
+  it("trois jeux, dont un minuscule, ne laissent pas de trait", () => {
+    const list = (bytes: number[], category: Category, name: string) => bytes.map((b, i) => item(`${name}${i}`, b, category));
+    const items = [
+      ...list([5.31, 3.43, 0.25], "games", "Citadelle Nord "), ...list([21.2, 17.1, 14.5, 9.1, 6.3, 2.8, 2.5, 0.1, 0.05], "windows", "Composants "),
+      ...list([35, 3.4, 3.3, 2.5, 1.7, 1.7, 1.4, 1, 0.9, 0.7, 0.4, 0.3, 0.2], "files", "Dossier "),
+      ...list([27.7, 16, 12.6, 11, 10.3, 9.8, 9.3, 7.5, 5.7, 5.3, 5.2, 4.2, 4.1, 3.8, 3.7, 3.3, 3.1, 2.8, 2.8, 2.8, 2.6, 2.4, 2.4, 2.3, 2.2, 2.1, 2, 1.9, 1.8, 1.8, ...Array.from({ length: 150 }, () => 0.24)], "apps", "Logiciel "),
+      ...list([35.2, 1.94, 1, 0.5, 0.2, 0.2], "removable", "Cache "), ...list([4.5, 0.9, 0.6], "review", "Reste "),
+    ];
+    for (let w = 500; w <= 2400; w += 95) for (const t of check(items, 70, w, Math.round(w * 0.51))) if (t.category === "games") expect(Math.min(t.w, t.h), `${t.label} à ${w}`).toBeGreaterThan(9);
+  });
+
   it("tient avec un disque presque vide, plein, ou minuscule", () => {
     check([item("w", 20, "windows")], 900, 862, 480);
     check([item("w", 20, "windows"), item("a", 1)], 0, 300, 200);

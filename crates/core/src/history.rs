@@ -1,11 +1,13 @@
 //! Historique des analyses, pour répondre à « qu'est-ce qui a grossi ? ».
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
 use crate::accounting::{Category, Item};
+use crate::key::inside;
 
 /// En dessous, une variation n'explique pas un disque plein.
 const MIN_GROWTH: i64 = 100 * 1024 * 1024;
@@ -96,11 +98,15 @@ impl History {
             trend.since = Some(since);
             trend.free_delta = free as i64 - old_free;
             trend.detailed = self.db.query_row("SELECT EXISTS (SELECT 1 FROM items WHERE scan = ?1)", [id], |r| r.get(0))?;
-            let mut q = self.db.prepare("SELECT bytes FROM items WHERE scan = ?1 AND item = ?2")?;
+            let mut q = self.db.prepare("SELECT item, bytes FROM items WHERE scan = ?1")?;
+            let old: HashMap<String, i64> = q.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
             for i in items.iter().filter(|_| trend.detailed) {
-                let before: i64 = q.query_row(params![id, i.id], |r| r.get(0)).unwrap_or(0);
-                let delta = i.bytes as i64 - before;
-                if delta >= MIN_GROWTH {
+                let before = old.get(&i.id).copied();
+                let delta = i.bytes as i64 - before.unwrap_or(0);
+                // Un dossier qui a maintenant son propre bloc n'est pas apparu : la dernière
+                // fois, il était compté avec le dossier qui le contient.
+                let counted = || i.id.strip_prefix("sous:").is_some_and(|k| old.iter().any(|(o, b)| *b >= i.bytes as i64 && o.strip_prefix("sous:").is_some_and(|o| inside(k, o))));
+                if delta >= MIN_GROWTH && (before.is_some() || !counted()) {
                     trend.changes.push(Change { id: i.id.clone(), label: i.label.clone(), category: i.category, delta });
                 }
             }
@@ -155,6 +161,15 @@ mod tests {
         assert_eq!(t.changes.iter().map(|c| (c.id.as_str(), c.delta / GO as i64)).collect::<Vec<_>>(), vec![("a", 7), ("neuf", 3)]);
         // Sur un autre disque, aucune comparaison.
         assert_eq!(h.record("D:", t0 + 15 * DAY, GO, &[]).unwrap().since, None);
+    }
+
+    #[test]
+    fn un_dossier_detaille_n_est_pas_apparu() {
+        let mut h = History::in_memory().unwrap();
+        h.record("C:", 10 * DAY, GO, &[item("sous:c:/modules", 6)]).unwrap();
+        let t =
+            h.record("C:", 11 * DAY, GO, &[item("sous:c:/modules", 1), item("sous:c:/modules/reverbe", 5), item("sous:c:/modules/neuf", 9), item("sous:c:/ailleurs", 2)]).unwrap();
+        assert_eq!(t.changes.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["sous:c:/modules/neuf", "sous:c:/ailleurs"]);
     }
 
     #[test]

@@ -31,11 +31,13 @@ pub struct Line {
     pub removable: bool,
 }
 
-/// Des fichiers qui se ressemblent trop pour être nommés un par un.
+/// Des éléments qui se ressemblent trop pour être nommés un par un.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Alike {
     pub count: usize,
     pub bytes: u64,
+    /// Nom du plus gros fichier de l'un d'eux : il trahit souvent le programme responsable.
+    pub sample: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,7 +55,7 @@ pub struct Cache {
     pub lines: Vec<Line>,
     /// Plus gros éléments du dossier, quand leur nom aide à décider.
     pub biggest: Vec<Line>,
-    /// Beaucoup de gros fichiers de la même taille : un programme en laisse un à chaque fois.
+    /// Beaucoup de gros éléments de la même taille : un programme en laisse un à chaque fois.
     pub alike: Option<Alike>,
     /// Place récupérable, dossier par dossier. Sert à ne rien compter deux fois.
     #[serde(skip)]
@@ -343,7 +345,6 @@ fn size_of(s: Spec) -> Cache {
         alike: None,
         places: vec![],
     };
-    let mut files: Vec<Line> = Vec::new();
     for part in &s.parts {
         let mut sum = Aged::default();
         for dir in &part.dirs {
@@ -358,8 +359,7 @@ fn size_of(s: Spec) -> Cache {
                 let stays = part.kept || part.skips(&e.name);
                 let a = if stays { Aged { old: 0, recent: all.old + all.recent } } else { all };
                 if s.named && a.old >= NAMED_BYTES {
-                    let line = Line { label: e.name.to_string_lossy().into_owned(), bytes: a.old, removable: true };
-                    if e.kind == Kind::File { &mut files } else { &mut c.biggest }.push(line);
+                    c.biggest.push(Line { label: e.name.to_string_lossy().into_owned(), bytes: a.old, removable: true });
                 }
                 here = here.add(a);
             }
@@ -378,8 +378,10 @@ fn size_of(s: Spec) -> Cache {
             }
         }
     }
-    c.alike = take_alike(&mut files);
-    c.biggest.extend(files);
+    if let Some((mut alike, one)) = take_alike(&mut c.biggest) {
+        alike.sample = s.parts.iter().flat_map(|p| &p.dirs).map(|d| d.join(&one)).find(|p| p.is_dir()).and_then(|p| biggest_file(&p)).map(|f| f.1);
+        c.alike = Some(alike);
+    }
     // Ce qui part d'abord, puis du plus gros au plus petit.
     c.lines.sort_by_key(|l| (!l.removable, std::cmp::Reverse(l.bytes)));
     c.biggest.sort_by_key(|l| std::cmp::Reverse(l.bytes));
@@ -387,15 +389,26 @@ fn size_of(s: Spec) -> Cache {
     c
 }
 
-/// Retire de `files` la plus grosse série de fichiers de même taille, à 3 % près.
-fn take_alike(files: &mut Vec<Line>) -> Option<Alike> {
+/// Taille et nom du plus gros fichier d'un dossier, à toute profondeur.
+fn biggest_file(dir: &Path) -> Option<(u64, String)> {
+    let one = |e: list::Entry| match e.kind {
+        Kind::Dir => biggest_file(&dir.join(e.name)),
+        Kind::File => Some((e.size, e.name.to_string_lossy().into_owned())),
+        Kind::Link => None,
+    };
+    list::list(dir).ok()?.into_iter().filter_map(one).max()
+}
+
+/// Retire de `files` la plus grosse série d'éléments de même taille, à 3 % près. Donne
+/// aussi le nom de l'un d'eux.
+fn take_alike(files: &mut Vec<Line>) -> Option<(Alike, String)> {
     files.sort_by_key(|l| l.bytes);
     let end = |i: usize| files.partition_point(|l| l.bytes <= files[i].bytes / 100 * 103);
     let weight = |i: usize| files[i..end(i)].iter().map(|l| l.bytes).sum::<u64>();
     let start = (0..files.len()).filter(|i| end(*i) - i >= ALIKE).max_by_key(|i| weight(*i))?;
     let end = end(start);
     let series: Vec<Line> = files.drain(start..end).collect();
-    Some(Alike { count: series.len(), bytes: series.iter().map(|l| l.bytes).sum() })
+    Some((Alike { count: series.len(), bytes: series.iter().map(|l| l.bytes).sum(), sample: None }, series[0].label.clone()))
 }
 
 #[cfg(test)]
@@ -508,13 +521,31 @@ mod tests {
     }
 
     #[test]
-    fn reconnait_une_serie_de_fichiers_semblables() {
+    fn reconnait_une_serie_d_elements_semblables() {
         let line = |label: &str, mo: u64| Line { label: label.into(), bytes: mo * 1024 * 1024, removable: true };
         let mut files = vec![line("gros", 900), line("a", 170), line("b", 171), line("c", 172), line("d", 170), line("e", 173), line("moyen", 120), line("pareil", 120)];
-        assert_eq!(take_alike(&mut files), Some(Alike { count: 5, bytes: 856 * 1024 * 1024 }));
+        let (alike, one) = take_alike(&mut files).unwrap();
+        assert_eq!((alike.count, alike.bytes, one.as_str()), (5, 856 * 1024 * 1024, "a"));
         assert_eq!(files.iter().map(|l| l.label.as_str()).collect::<Vec<_>>(), vec!["moyen", "pareil", "gros"]);
         assert_eq!(take_alike(&mut files), None);
         assert_eq!(take_alike(&mut vec![]), None);
+    }
+
+    /// Le cas du premier vrai PC : des dossiers au nom tiré au hasard, un par lancement.
+    #[test]
+    fn une_serie_de_dossiers_dit_ce_qu_elle_contient() {
+        let t = tempfile::tempdir().unwrap();
+        let mut m = machine(t.path());
+        for i in 0..6 {
+            file(&m.temp.join(format!("x{i}q.z{i}k/lib/moteur-essai.dll")), 60 * 1024 * 1024);
+            file(&m.temp.join(format!("x{i}q.z{i}k/lisezmoi.txt")), 10);
+        }
+        file(&m.temp.join("Export/a.mov"), 90 * 1024 * 1024);
+        m.now += 10 * DAY;
+        let c = measure(&m, &Steam::default()).into_iter().find(|c| c.id == "temporaires").unwrap();
+        let a = c.alike.unwrap();
+        assert_eq!((a.count, a.sample.as_deref()), (6, Some("moteur-essai.dll")));
+        assert_eq!(c.biggest.iter().map(|l| l.label.as_str()).collect::<Vec<_>>(), vec!["Export"]);
     }
 
     #[test]

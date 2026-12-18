@@ -266,6 +266,12 @@ fn part_of_windows(id: &str) -> bool {
         || n.starts_with("microsoft.") && (n.ends_with("extension") || n.ends_with("extensions"))
 }
 
+/// « Jeu for lea » : certains programmes ajoutent le nom du compte au leur.
+fn own_name<'a>(name: &'a str, m: &Machine) -> &'a str {
+    let account = m.profile.file_name().unwrap_or_default().to_string_lossy();
+    name.strip_suffix(&*account).and_then(|n| n.strip_suffix(" for ")).unwrap_or(name)
+}
+
 /// Ce que l'on sait d'une application au moment où on la trouve.
 struct Found {
     id: String,
@@ -392,7 +398,7 @@ fn gather(m: &Machine, steam: &Steam, everything: bool) -> Vec<App> {
             uninstall: raw.uninstall.clone(),
             ..Found::new(
                 format!("reg:{}", raw.id.to_lowercase()),
-                raw.name.trim(),
+                own_name(raw.name.trim(), m),
                 if game { Kind::Game } else { Kind::Software },
                 if raw.uninstall.is_some() { Way::Windows } else { Way::None },
                 dir,
@@ -471,6 +477,16 @@ mod tests {
         let mut c = raw("z", "Z");
         c.uninstall = Some("MsiExec.exe /X{AAAA}".into());
         assert_eq!(locate(&c, &m), None);
+    }
+
+    #[test]
+    fn retire_le_nom_du_compte() {
+        let m = Machine { profile: PathBuf::from("/Users/lea"), ..machine() };
+        assert_eq!(own_name("Jeu for lea", &m), "Jeu");
+        assert_eq!(own_name("Outils for lea2", &m), "Outils for lea2");
+        assert_eq!(own_name("Outils for teams", &m), "Outils for teams");
+        assert_eq!(own_name("lea", &m), "lea");
+        assert_eq!(own_name("Jeu for ", &Machine::default()), "Jeu");
     }
 
     #[test]
