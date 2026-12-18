@@ -243,6 +243,8 @@ fn part_of_windows(id: &str) -> bool {
         "microsoft.sechealthui",
         "microsoft.gamingservices",
         "microsoft.xboxidentityprovider",
+        // WSL : la retirer emporterait les systèmes Linux installés dedans.
+        "microsoftcorporationii.windowssubsystemforlinux",
     ];
     essential.contains(&n.as_str())
         || ["microsoftwindows.", "microsoft.microsoftedge", "microsoft.languageexperiencepack", "microsoft.winget.", "microsoft.windowsappruntime"].iter().any(|p| n.starts_with(p))

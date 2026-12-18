@@ -39,6 +39,7 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           Move-Item target\release\bundle\nsis\*9.0.0*.exe essai\nouvelle.exe
           Move-Item target\release\bundle\nsis\*9.0.0*.sig essai\bonne.sig
+          Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY
           npx tauri signer sign -f essai\fausse.key -p '' essai\nouvelle.exe | Out-Null
           Move-Item essai\nouvelle.exe.sig essai\fausse.sig
       - name: Mettre à jour
