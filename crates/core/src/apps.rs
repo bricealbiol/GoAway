@@ -67,6 +67,8 @@ pub struct App {
     #[serde(skip)]
     pub key: Option<String>,
     pub bytes: u64,
+    /// Place prise par ses dossiers de données, en plus de `bytes`.
+    pub data: u64,
     pub size_from: SizeFrom,
     pub last_used: Option<i64>,
     pub use_from: UseFrom,
@@ -226,6 +228,16 @@ fn locate(raw: &RawApp, m: &Machine) -> Option<String> {
     })
 }
 
+/// Éditeurs dont les applications sont des jeux, où qu'ils soient installés.
+const GAME_MAKERS: &[&str] =
+    &["blizzard entertainment", "cloud imperium", "cognosphere", "gaijin", "grinding gear games", "hoyoverse", "hypixel studios", "mihoyo", "mojang", "roblox", "wargaming"];
+
+/// Un jeu, d'après son nom et son éditeur.
+fn known_game(name: &str, publisher: Option<&str>) -> bool {
+    let (name, publisher) = (name.to_lowercase(), publisher.unwrap_or("").to_lowercase());
+    name.starts_with("minecraft") || GAME_MAKERS.iter().any(|g| publisher.starts_with(g)) && !name.contains("battle.net") && !name.contains("studio")
+}
+
 fn looks_like_game(k: &str, raw: &RawApp) -> bool {
     let publisher = raw.publisher.as_deref().unwrap_or("").to_lowercase();
     ["/steamapps/common/", "/epic games/", "/riot games/", "/ubisoft game launcher/games/", "/ea games/", "/gog games/", "/gog galaxy/games/", "/xboxgames/", "/rockstar games/"]
@@ -334,6 +346,7 @@ fn gather(m: &Machine, steam: &Steam, everything: bool) -> Vec<App> {
             location: f.dir,
             key: k,
             bytes: f.declared.unwrap_or(0),
+            data: 0,
             size_from: if f.declared.is_some() { SizeFrom::Declared } else { SizeFrom::Unknown },
             last_used: last_used.map(|t| t.min(m.now)),
             use_from,
@@ -359,7 +372,7 @@ fn gather(m: &Machine, steam: &Steam, everything: bool) -> Vec<App> {
         let end = s.path.match_indices(['\\', '/']).nth(depth - 1).map(|(i, _)| i).filter(|_| game);
         let dir = s.path[..end.unwrap_or(s.path.len())].to_string();
         let name = s.name.as_deref().unwrap_or_else(|| s.id.rsplit('.').next().unwrap_or(&s.id));
-        let kind = if game { Kind::Game } else { Kind::Software };
+        let kind = if game || known_game(name, s.publisher.as_deref()) { Kind::Game } else { Kind::Software };
         push(Found { publisher: s.publisher.clone(), store: Some(s.clone()), ..Found::new(format!("store:{}", s.family.to_lowercase()), name, kind, Way::Store, Some(dir)) });
     }
     for raw in &m.apps {
@@ -372,7 +385,7 @@ fn gather(m: &Machine, steam: &Steam, everything: bool) -> Vec<App> {
             continue;
         }
         let dir = locate(raw, m);
-        let game = dir.as_deref().is_some_and(|d| looks_like_game(&key(d), raw));
+        let game = known_game(&raw.name, raw.publisher.as_deref()) || dir.as_deref().is_some_and(|d| looks_like_game(&key(d), raw));
         push(Found {
             publisher: raw.publisher.clone(),
             declared: raw.declared_size,

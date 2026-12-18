@@ -1,13 +1,15 @@
 //! Parcours du disque, en parallèle.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 
 use rayon::prelude::*;
 
 use crate::key::{inside, path_key};
-use crate::list::{Kind, list, list_quick};
+use crate::list::{Kind, list, list_linked};
 
 /// Avancement, lisible depuis un autre thread pendant l'analyse.
 #[derive(Default, Debug)]
@@ -48,14 +50,14 @@ pub struct Tree {
 }
 
 impl Tree {
-    /// `windows` n'a pas besoin d'être mesuré finement : voir [`crate::accounting`].
+    /// Dans `windows`, chaque contenu est compté une fois, même s'il a plusieurs noms.
     pub fn scan(root: &Path, windows: &Path, progress: &Progress) -> Tree {
         // On attend surtout le disque : plus de threads que de cœurs permet de lui
         // demander plusieurs dossiers à la fois.
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         // Les dossiers peuvent être très imbriqués : on prévoit de la pile.
         let pool = rayon::ThreadPoolBuilder::new().num_threads((threads * 2).clamp(16, 32)).stack_size(16 * 1024 * 1024).build().expect("création des threads d'analyse");
-        let dir = pool.install(|| Walk { windows, progress }.dir(root, OsString::new(), true));
+        let dir = pool.install(|| Walk { windows, progress, seen: Seen::default() }.dir(root, OsString::new(), false));
         let root_files = list(root).unwrap_or_default().into_iter().filter(|e| e.kind == Kind::File).map(|e| (e.name.to_string_lossy().to_lowercase(), e.size)).collect();
         Tree { root: root.to_path_buf(), root_key: path_key(root), dir, root_files }
     }
@@ -84,20 +86,38 @@ impl Tree {
     }
 }
 
+/// Numéros des contenus déjà comptés. Plusieurs listes, pour que les threads ne
+/// s'attendent pas.
+struct Seen([Mutex<HashSet<u64>>; 64]);
+
+impl Default for Seen {
+    fn default() -> Seen {
+        Seen(std::array::from_fn(|_| Mutex::default()))
+    }
+}
+
+impl Seen {
+    fn first(&self, id: u64) -> bool {
+        self.0[(id % 64) as usize].lock().is_ok_and(|mut s| s.insert(id))
+    }
+}
+
 struct Walk<'a> {
     windows: &'a Path,
     progress: &'a Progress,
+    seen: Seen,
 }
 
 impl Walk<'_> {
-    /// `exact` : faut-il la taille exacte des fichiers compactés ?
-    fn dir(&self, path: &Path, name: OsString, exact: bool) -> Dir {
+    /// `linked` : est-on dans C:\Windows, où un fichier a souvent plusieurs noms ?
+    fn dir(&self, path: &Path, name: OsString, linked: bool) -> Dir {
         let mut dir = Dir { name, ..Dir::default() };
         if self.progress.cancelled() {
             return dir;
         }
-        let exact = exact && !path.as_os_str().eq_ignore_ascii_case(self.windows);
-        let Ok(entries) = (if exact { list(path) } else { list_quick(path) }) else {
+        let top = path.as_os_str().eq_ignore_ascii_case(self.windows);
+        let linked = linked || top;
+        let Ok(entries) = (if linked { list_linked(path) } else { list(path) }) else {
             self.progress.denied.fetch_add(1, Relaxed);
             return dir;
         };
@@ -106,7 +126,9 @@ impl Walk<'_> {
             match entry.kind {
                 Kind::Dir => subdirs.push(entry.name),
                 Kind::File => {
-                    dir.size += entry.size;
+                    if !linked || entry.id.is_none_or(|id| self.seen.first(id)) {
+                        dir.size += entry.size;
+                    }
                     dir.files += 1;
                 }
                 Kind::Link => {}
@@ -114,7 +136,11 @@ impl Walk<'_> {
         }
         self.progress.files.fetch_add(dir.files, Relaxed);
         self.progress.bytes.fetch_add(dir.size, Relaxed);
-        dir.children = subdirs.into_par_iter().map(|n| self.dir(&path.join(&n), n, exact)).collect();
+        // WinSxS garde un second nom pour presque chaque fichier de Windows. Lu en dernier, il
+        // ne compte que ce qu'il est seul à garder.
+        let store = subdirs.iter().position(|n| top && n.eq_ignore_ascii_case("winsxs")).map(|i| subdirs.swap_remove(i));
+        dir.children = subdirs.into_par_iter().map(|n| self.dir(&path.join(&n), n, linked)).collect();
+        dir.children.extend(store.map(|n| self.dir(&path.join(&n), n, linked)));
         for child in &dir.children {
             dir.size += child.size;
             dir.files += child.files;
@@ -153,6 +179,19 @@ mod tests {
         assert_eq!(tree.root_files, vec![("racine.sys".to_string(), 4)]);
         assert_eq!(p.files.load(Relaxed), 4);
         assert_eq!(p.bytes.load(Relaxed), 1234);
+    }
+
+    #[test]
+    fn dans_windows_un_contenu_compte_une_fois() {
+        let t = tempfile::tempdir().unwrap();
+        let w = t.path().join("Windows");
+        write(&w, "WinSxS/actuel/a.dll", 1000);
+        write(&w, "WinSxS/ancien/a.dll", 300);
+        fs::create_dir_all(w.join("System32")).unwrap();
+        fs::hard_link(w.join("WinSxS/actuel/a.dll"), w.join("System32/a.dll")).unwrap();
+        let tree = Tree::scan(t.path(), &w, &Progress::default());
+        let size = |k: &str| tree.size(&format!("{}/windows{k}", tree.root_key()));
+        assert_eq!((size(""), size("/system32"), size("/winsxs")), (Some(1300), Some(1000), Some(300)));
     }
 
     #[cfg(unix)]

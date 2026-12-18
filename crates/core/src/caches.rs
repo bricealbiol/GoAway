@@ -31,6 +31,13 @@ pub struct Line {
     pub removable: bool,
 }
 
+/// Des fichiers qui se ressemblent trop pour être nommés un par un.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Alike {
+    pub count: usize,
+    pub bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cache {
@@ -46,6 +53,8 @@ pub struct Cache {
     pub lines: Vec<Line>,
     /// Plus gros éléments du dossier, quand leur nom aide à décider.
     pub biggest: Vec<Line>,
+    /// Beaucoup de gros fichiers de la même taille : un programme en laisse un à chaque fois.
+    pub alike: Option<Alike>,
     /// Place récupérable, dossier par dossier. Sert à ne rien compter deux fois.
     #[serde(skip)]
     pub places: Vec<(String, u64)>,
@@ -315,11 +324,26 @@ const EMPTY_BIN: u64 = 600;
 
 /// Nombre de gros éléments nommés, et taille à partir de laquelle ils comptent.
 const NAMED: usize = 8;
+/// Nombre de fichiers semblables à partir duquel ce n'est plus un hasard.
+const ALIKE: usize = 5;
 const NAMED_BYTES: u64 = 50 * 1024 * 1024;
 
 fn size_of(s: Spec) -> Cache {
-    let mut c =
-        Cache { id: s.id, name: s.name, detail: s.detail, advice: s.advice, safe: s.safe, location: None, removable: 0, kept: 0, lines: vec![], biggest: vec![], places: vec![] };
+    let mut c = Cache {
+        id: s.id,
+        name: s.name,
+        detail: s.detail,
+        advice: s.advice,
+        safe: s.safe,
+        location: None,
+        removable: 0,
+        kept: 0,
+        lines: vec![],
+        biggest: vec![],
+        alike: None,
+        places: vec![],
+    };
+    let mut files: Vec<Line> = Vec::new();
     for part in &s.parts {
         let mut sum = Aged::default();
         for dir in &part.dirs {
@@ -334,7 +358,8 @@ fn size_of(s: Spec) -> Cache {
                 let stays = part.kept || part.skips(&e.name);
                 let a = if stays { Aged { old: 0, recent: all.old + all.recent } } else { all };
                 if s.named && a.old >= NAMED_BYTES {
-                    c.biggest.push(Line { label: e.name.to_string_lossy().into_owned(), bytes: a.old, removable: true });
+                    let line = Line { label: e.name.to_string_lossy().into_owned(), bytes: a.old, removable: true };
+                    if e.kind == Kind::File { &mut files } else { &mut c.biggest }.push(line);
                 }
                 here = here.add(a);
             }
@@ -353,11 +378,24 @@ fn size_of(s: Spec) -> Cache {
             }
         }
     }
+    c.alike = take_alike(&mut files);
+    c.biggest.extend(files);
     // Ce qui part d'abord, puis du plus gros au plus petit.
     c.lines.sort_by_key(|l| (!l.removable, std::cmp::Reverse(l.bytes)));
     c.biggest.sort_by_key(|l| std::cmp::Reverse(l.bytes));
     c.biggest.truncate(NAMED);
     c
+}
+
+/// Retire de `files` la plus grosse série de fichiers de même taille, à 3 % près.
+fn take_alike(files: &mut Vec<Line>) -> Option<Alike> {
+    files.sort_by_key(|l| l.bytes);
+    let end = |i: usize| files.partition_point(|l| l.bytes <= files[i].bytes / 100 * 103);
+    let weight = |i: usize| files[i..end(i)].iter().map(|l| l.bytes).sum::<u64>();
+    let start = (0..files.len()).filter(|i| end(*i) - i >= ALIKE).max_by_key(|i| weight(*i))?;
+    let end = end(start);
+    let series: Vec<Line> = files.drain(start..end).collect();
+    Some(Alike { count: series.len(), bytes: series.iter().map(|l| l.bytes).sum() })
 }
 
 #[cfg(test)]
@@ -467,6 +505,16 @@ mod tests {
         let c = measure(&m, &Steam::default()).into_iter().find(|c| c.id == "temporaires").unwrap();
         assert_eq!((c.removable, c.kept), (size as u64 + 10, size as u64));
         assert_eq!(c.biggest.iter().map(|l| l.label.as_str()).collect::<Vec<_>>(), vec!["Export vidéo"]);
+    }
+
+    #[test]
+    fn reconnait_une_serie_de_fichiers_semblables() {
+        let line = |label: &str, mo: u64| Line { label: label.into(), bytes: mo * 1024 * 1024, removable: true };
+        let mut files = vec![line("gros", 900), line("a", 170), line("b", 171), line("c", 172), line("d", 170), line("e", 173), line("moyen", 120), line("pareil", 120)];
+        assert_eq!(take_alike(&mut files), Some(Alike { count: 5, bytes: 856 * 1024 * 1024 }));
+        assert_eq!(files.iter().map(|l| l.label.as_str()).collect::<Vec<_>>(), vec!["moyen", "pareil", "gros"]);
+        assert_eq!(take_alike(&mut files), None);
+        assert_eq!(take_alike(&mut vec![]), None);
     }
 
     #[test]

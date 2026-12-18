@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { layout, mergeSmall, readable, squarify, type Tile } from "./treemap";
+import { blocks, layout, leaves, mergeSmall, readable, squarify, type Tile } from "./treemap";
 import type { Category, Item } from "./types";
 
 const item = (id: string, bytes: number, category: Category = "apps"): Item => ({ id, label: id, bytes, category, detail: null, location: null });
@@ -53,6 +53,14 @@ describe("carte du disque", () => {
     for (const t of check(items, 96, 1538, 794)) expect(Math.min(t.w, t.h), t.label).toBeGreaterThan(8);
   });
 
+  it("une miette d'une autre catégorie ne devient pas un trait", () => {
+    const files = [36.3, 3.38, 3.35, 2.46, 1.68, 1.67, 1.4, 1.14, 0.96, 0.69, 0.44, 0.29, 0.24, 0.19, 0.16, 0.11, 0.06].map((b, i) => item(["Documents", "maquettes3", "Archives2025", "Photos", "Bureau", "Téléchargements"][i] ?? `f${i}`, b, "files"));
+    const big = [25.7, 16, 12.8, 12.6, 10.3, 9.8, 9.3, 7.5, 6.4, 5.7, 5.3, 4.9, 4.2, 4.2, 3.8, 3.7, 3.3, 3.1, 2.8, 2.8, 2.6, 2.4, 2.2, 2.1, 2.1, 2, 1.9, 1.9, 1.9, 1.7];
+    const apps = [...big, ...Array.from({ length: 140 }, () => 0.26)].map((b, i) => item(`a${i}`, b));
+    const items = [...files, ...apps, item("w", 65, "windows"), item("m", 6.3, "windows"), item("Citadelle Lanceur", 2.79, "games"), item("petit", 0.25, "games"), ...[35.22, 1.94, 1.01, 0.48, 0.23, 0.2].map((b, i) => item(`r${i}`, b, "removable")), item("restes", 9.78, "review"), item("vieux", 0.59, "review")];
+    for (const t of check(items, 75, 1538, 756)) expect(Math.min(t.w, t.h), t.label).toBeGreaterThan(8);
+  });
+
   it("tient avec un disque presque vide, plein, ou minuscule", () => {
     check([item("w", 20, "windows")], 900, 862, 480);
     check([item("w", 20, "windows"), item("a", 1)], 0, 300, 200);
@@ -75,5 +83,17 @@ describe("carte du disque", () => {
     expect(m.map((b) => [b.label, b.bytes])).toEqual([["a", 100], ["3 autres", 6]]);
     expect(mergeSmall([item("a", 100), item("b", 50), item("c", 6), item("d", 6)], 10).map((b) => b.label)).toEqual(["a", "b", "2 autres"]);
     expect(mergeSmall([item("a", 100), item("b", 3)], 10).map((b) => b.label)).toEqual(["a", "b"]);
+  });
+
+  it("réunit les éléments d'une même marque", () => {
+    const brand = (id: string, bytes: number, category: Category = "apps") => ({ ...item(id, bytes, category), group: "Nacre" });
+    const all = [brand("n1", 4), item("a", 10), brand("n2", 7), brand("jeu", 3, "games"), item("b", 1), item("c", 1), brand("n3", 1)];
+    const b = blocks(all);
+    // Seul dans sa catégorie, un élément garde son nom.
+    expect(b.map((x) => [x.label, x.bytes, x.merged.length])).toEqual([["Nacre", 12, 3], ["a", 10, 0], ["jeu", 3, 0], ["b", 1, 0], ["c", 1, 0]]);
+    expect(leaves(b[0]!)).toEqual(["n2", "n1", "n3"]);
+    // Une petite marque rejoint les autres petits blocs, sans perdre ses éléments.
+    const small = mergeSmall(all.filter((i) => i.category === "apps"), 13);
+    expect(small.flatMap(leaves).sort()).toEqual(["a", "b", "c", "n1", "n2", "n3"]);
   });
 });

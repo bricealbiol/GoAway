@@ -13,6 +13,8 @@ export interface Item {
   app?: string | null;
   /** Dossier de données sans application connue. */
   orphan?: boolean;
+  /** Nom commun aux blocs d'un même programme ou d'un même éditeur. */
+  group?: string | null;
 }
 
 export interface AppInfo {
@@ -22,6 +24,8 @@ export interface AppInfo {
   publisher: string | null;
   location: string | null;
   bytes: number;
+  /** Place prise par ses dossiers de données, en plus de `bytes`. Absent des anciens rapports. */
+  data?: number;
   sizeFrom: "measured" | "declared" | "unknown";
   lastUsed: number | null;
   useFrom: "running" | "steam" | "windows" | "unknown";
@@ -62,6 +66,15 @@ export interface Cache {
   lines: Line[];
   /** Plus gros éléments, quand leur nom aide à décider. Absent des anciens rapports. */
   biggest?: Line[];
+  /** Beaucoup de gros fichiers de la même taille. */
+  alike?: { count: number; bytes: number } | null;
+}
+
+/** Ce que contient un dossier. */
+export interface Contents {
+  parts: { name: string; bytes: number; folder: boolean }[];
+  otherCount: number;
+  otherBytes: number;
 }
 
 export interface Outcome {
@@ -91,7 +104,7 @@ export interface Report {
   items: Item[];
   apps: AppInfo[];
   caches: Cache[];
-  trend: { points: { at: number; free: number }[]; since: number | null; freeDelta: number; changes: Change[] };
+  trend: { points: { at: number; free: number }[]; since: number | null; freeDelta: number; detailed?: boolean; changes: Change[] };
 }
 
 export interface Drive {

@@ -1,6 +1,6 @@
 // Données inventées, pour travailler l'interface dans un navigateur. Absent de l'application.
 import { DAY, GO } from "./format";
-import type { AppInfo, Cache, Category, Drive, Item, Leftover, Outcome, Progress, Removed, Report } from "./types";
+import type { AppInfo, Cache, Category, Contents, Drive, Item, Leftover, Outcome, Progress, Removed, Report } from "./types";
 
 const now = Math.floor(Date.now() / 1000);
 const params = new URLSearchParams(location.search);
@@ -43,6 +43,7 @@ const caches: Cache[] = [
   cache("corbeille", "Corbeille", "Fichiers déjà jetés", false, [["Contenu de la corbeille", 1.8, true]]),
 ];
 
+caches.find((c) => c.id === "temporaires")!.alike = { count: 14, bytes: 2.4 * GO };
 caches.find((c) => c.id === "temporaires")!.biggest = ([["Clips", 4.1], ["Export vidéo", 1.6], ["{3F2504E0-4F89-11D3-9A0C-0305E82C3301}", 0.4]] as const).map(([label, go]) => ({ label, bytes: go * GO, removable: true }));
 
 const it = (id: string, label: string, category: Category, go: number, detail: string | null = null): Item => ({ id, label, category, bytes: go * GO, detail, location: null });
@@ -50,12 +51,18 @@ const folder = (path: string, go: number, category: Category = "apps"): Item => 
 const items: Item[] = [
   ...apps.map((a) => it(`app:${a.id}`, a.name, a.name === "Citadelle 4" ? "review" : a.kind === "game" ? "games" : "apps", a.bytes / GO)),
   ...caches.map((c) => it(`cache:${c.id}`, c.name, c.safe ? "removable" : "review", c.removable / GO, c.detail)),
-  it("windows", "Windows", "windows", 22, "Système, points de restauration et dossiers protégés"),
+  it("windows-systeme", "Système", "windows", 14, "Le dossier C:\\Windows, sans ce qui a son propre bloc"),
+  it("windows-pilotes", "Pilotes", "windows", 3, "Pilotes de votre matériel, parfois en plusieurs versions"),
+  it("protege", "Protégé par Windows", "windows", 5, "Points de restauration, index du disque et dossiers que Windows ne laisse pas lire"),
   it("veille", "Veille prolongée", "windows", 6.4), it("memoire-virtuelle", "Mémoire virtuelle", "windows", 4.5),
   it("dossier:videos", "Vidéos", "files", 15), it("dossier:images", "Images", "files", 9), it("dossier:documents", "Documents", "files", 4), it("compte", "Autres fichiers du compte", "files", 2.3),
-  { ...folder("AppData\\Local\\Vieux jeu", 2.9), orphan: true }, { ...folder("AppData\\Roaming\\Discord", 1.8), app: "discord" }, folder("ProgramData\\Pilotes", 0.7),
+  ...[folder("AppData\\Local\\Vieux jeu", 2.9, "review"), folder("AppData\\Roaming\\Ancien lecteur", 0.6, "review")].map((i) => ({ ...i, orphan: true, group: "Restes d’applications" })),
+  ...[folder("AppData\\Local\\Nacre", 2.4), folder("ProgramData\\Nacre Corporation", 1.6), folder("Program Files\\Nacre", 0.7)].map((i) => ({ ...i, group: "Nacre" })),
+  { ...folder("AppData\\Roaming\\Discord", 1.8), app: "discord", group: "Discord" },
   it("donnees-applis", "Données des applications", "apps", 0.8), it("autres-programmes", "Autres programmes", "apps", 2.1), it("donnees-communes", "Données communes", "apps", 1.1),
 ];
+Object.assign(items.find((i) => i.id === "app:discord")!, { group: "Discord" });
+apps.find((a) => a.id === "discord")!.data = 1.8 * GO;
 const used = items.reduce((t, i) => t + i.bytes, 0);
 const free = Number(params.get("libre") ?? 2) * GO;
 const first = params.has("premiere");
@@ -108,9 +115,16 @@ export function onProgress(handler: (p: Progress) => void) {
 
 export async function call(command: string, args?: Record<string, unknown>): Promise<unknown> {
   if (command === "drives") return [{ path: "C:\\", total: used + free, free }, { path: "D:\\", total: 931 * GO, free: 412 * GO }] satisfies Drive[];
-  if (command === "last_report") return params.has("vide") ? null : report;
+  // « ?rapport=/x.json » : un vrai rapport, donné par le script qui prend les captures.
+  if (command === "last_report") return params.has("vide") ? null : params.has("rapport") ? (await fetch(params.get("rapport")!)).json() : report;
+  if (command === "contents") {
+    await new Promise((r) => setTimeout(r, 200));
+    const deep = (args as { trail: string[] }).trail.length;
+    if (deep > 1) return { parts: [{ name: "archive.pak", bytes: 1.2 * GO, folder: false }], otherCount: 0, otherBytes: 0 } satisfies Contents;
+    return { parts: [["Installateurs", 1.9, true], ["Téléchargements", 0.6, true], ["journal complet de la dernière installation.log", 0.2, false]].map(([name, go, folder]) => ({ name: name as string, bytes: (go as number) * GO, folder: folder as boolean })), otherCount: 18, otherBytes: 0.1 * GO } satisfies Contents;
+  }
   if (command === "cancel") stopped = true;
-  if (command === "check_update") return params.has("maj") ? { version: "0.5.0", notes: "Analyse plus rapide" } : null;
+  if (command === "check_update") return params.has("maj") ? { version: "0.6.0", notes: "Analyse plus rapide" } : null;
   if (command === "install_update") {
     for (let i = 1; i <= 20; i++) {
       await new Promise((r) => setTimeout(r, 60));

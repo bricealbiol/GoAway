@@ -21,6 +21,8 @@ pub struct Entry {
     pub size: u64,
     /// Création ou dernière modification, la plus récente, en secondes depuis 1970.
     pub newest: Option<i64>,
+    /// Numéro du contenu, donné par [`list_linked`] : deux noms du même fichier ont le même.
+    pub id: Option<u64>,
 }
 
 pub fn exists(path: &Path) -> bool {
@@ -29,17 +31,17 @@ pub fn exists(path: &Path) -> bool {
 
 /// Contenu de `path`, avec la place exacte prise par chaque fichier.
 pub fn list(path: &Path) -> io::Result<Vec<Entry>> {
-    read(path, true)
-}
-
-/// Comme [`list`], mais compte pour rien les fichiers que Windows a compactés. Suffit là
-/// où la taille ne sert pas : dans C:\Windows, ils se comptent par dizaines de milliers.
-pub fn list_quick(path: &Path) -> io::Result<Vec<Entry>> {
     read(path, false)
 }
 
+/// Comme [`list`], avec en plus le numéro de chaque contenu. Dans C:\Windows, beaucoup de
+/// fichiers ont plusieurs noms : sans lui, ils seraient comptés plusieurs fois.
+pub fn list_linked(path: &Path) -> io::Result<Vec<Entry>> {
+    read(path, true)
+}
+
 #[cfg(not(windows))]
-fn read(path: &Path, _exact: bool) -> io::Result<Vec<Entry>> {
+fn read(path: &Path, _linked: bool) -> io::Result<Vec<Entry>> {
     portable(path)
 }
 
@@ -48,12 +50,12 @@ fn read(path: &Path, _exact: bool) -> io::Result<Vec<Entry>> {
 #[cfg(windows)]
 // Fausse alerte sur certaines cibles : la valeur est déjà `const`.
 #[allow(clippy::missing_const_for_thread_local)]
-fn read(path: &Path, exact: bool) -> io::Result<Vec<Entry>> {
+fn read(path: &Path, linked: bool) -> io::Result<Vec<Entry>> {
     use std::cell::Cell;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES};
-    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FileFullDirectoryInfo, GetFileInformationByHandleEx};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FileFullDirectoryInfo, FileIdBothDirectoryInfo, GetFileInformationByHandleEx};
 
     thread_local! {
         /// Gardé d'un dossier à l'autre : il y en a des centaines de milliers à lire.
@@ -65,9 +67,10 @@ fn read(path: &Path, exact: bool) -> io::Result<Vec<Entry>> {
     buffer.resize(8 * 1024, 0);
     let size = size_of_val(buffer.as_slice());
     let mut out = Vec::new();
+    let what = if linked { FileIdBothDirectoryInfo } else { FileFullDirectoryInfo };
     for turn in 0.. {
         // SAFETY: le dossier est ouvert et le tampon fait bien `size` octets.
-        let ok = unsafe { GetFileInformationByHandleEx(dir.as_raw_handle(), FileFullDirectoryInfo, buffer.as_mut_ptr().cast(), size as u32) };
+        let ok = unsafe { GetFileInformationByHandleEx(dir.as_raw_handle(), what, buffer.as_mut_ptr().cast(), size as u32) };
         if ok == 0 {
             let error = io::Error::last_os_error();
             let end = [ERROR_NO_MORE_FILES, ERROR_FILE_NOT_FOUND].map(|e| Some(e as i32)).contains(&error.raw_os_error());
@@ -78,7 +81,7 @@ fn read(path: &Path, exact: bool) -> io::Result<Vec<Entry>> {
             break;
         }
         // SAFETY: Windows vient de remplir le tampon.
-        unsafe { decode(buffer.as_ptr().cast(), size, &mut out, |name| if exact { compacted(&path.join(name)) } else { 0 }) };
+        unsafe { decode(buffer.as_ptr().cast(), size, linked, &mut out, |name| compacted(&path.join(name))) };
     }
     BUFFER.set(buffer);
     Ok(out)
@@ -106,25 +109,34 @@ fn compacted(path: &Path) -> u64 {
 }
 
 /// # Safety
-/// `base` pointe sur `size` octets remplis par `FileFullDirectoryInfo`.
+/// `base` pointe sur `size` octets remplis par `FileFullDirectoryInfo`, ou par
+/// `FileIdBothDirectoryInfo` si `linked`.
 #[cfg(windows)]
-unsafe fn decode(base: *const u8, size: usize, out: &mut Vec<Entry>, compacted: impl Fn(&OsString) -> u64) {
+unsafe fn decode(base: *const u8, size: usize, linked: bool, out: &mut Vec<Entry>, compacted: impl Fn(&OsString) -> u64) {
     use std::mem::offset_of;
     use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FULL_DIR_INFO};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_ID_BOTH_DIR_INFO};
 
     /// Liens et jonctions, par opposition à OneDrive ou aux fichiers compressés.
     const NAME_SURROGATE: u32 = 0x2000_0000;
     /// Fichier OneDrive pas encore téléchargé : OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS.
     const CLOUD_ONLY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
-    const NAME: usize = offset_of!(FILE_FULL_DIR_INFO, FileName);
+    // Les deux fiches commencent par les mêmes champs.
+    const ID: usize = offset_of!(FILE_ID_BOTH_DIR_INFO, FileId);
+    const _: () = assert!(offset_of!(FILE_FULL_DIR_INFO, EaSize) == offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize));
+    let (record, text) = if linked {
+        (size_of::<FILE_ID_BOTH_DIR_INFO>(), offset_of!(FILE_ID_BOTH_DIR_INFO, FileName))
+    } else {
+        (size_of::<FILE_FULL_DIR_INFO>(), offset_of!(FILE_FULL_DIR_INFO, FileName))
+    };
     let mut at = 0;
-    while at + size_of::<FILE_FULL_DIR_INFO>() <= size {
+    while at + record <= size {
         // SAFETY: la fiche tient dans le tampon, vérifié juste au-dessus ; le nom, juste après.
-        let (info, name) = unsafe {
+        let (info, name, id) = unsafe {
             let info: FILE_FULL_DIR_INFO = base.add(at).cast::<FILE_FULL_DIR_INFO>().read_unaligned();
-            let len = (info.FileNameLength as usize).min(size - at - NAME) / 2;
-            (info, std::slice::from_raw_parts(base.add(at + NAME).cast::<u16>(), len))
+            let len = (info.FileNameLength as usize).min(size - at - text) / 2;
+            let id = if linked { Some(base.add(at + ID).cast::<u64>().read_unaligned()) } else { None };
+            (info, std::slice::from_raw_parts(base.add(at + text).cast::<u16>(), len), id)
         };
         if name != [b'.' as u16] && name != [b'.' as u16; 2] {
             let has = |flag| info.FileAttributes & flag != 0;
@@ -145,7 +157,7 @@ unsafe fn decode(base: *const u8, size: usize, out: &mut Vec<Entry>, compacted: 
                 0
             };
             let date = |t: i64| crate::launches::filetime_to_unix(t as u64);
-            out.push(Entry { name, kind, size, newest: date(info.CreationTime).max(date(info.LastWriteTime)) });
+            out.push(Entry { name, kind, size, newest: date(info.CreationTime).max(date(info.LastWriteTime)), id: id.filter(|i| *i != 0) });
         }
         if info.NextEntryOffset == 0 {
             break;
@@ -174,6 +186,10 @@ fn portable(path: &Path) -> io::Result<Vec<Entry>> {
                 },
                 size: if kind.is_file() { meta.len() } else { 0 },
                 newest: newest.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64),
+                #[cfg(unix)]
+                id: Some(std::os::unix::fs::MetadataExt::ino(&meta)),
+                #[cfg(not(unix))]
+                id: None,
             })
         })
         .collect())
@@ -199,6 +215,19 @@ mod tests {
         assert!(all.iter().all(|e| e.newest.is_some()));
         assert!(list(&t.path().join("absent")).is_err());
         assert!(list(&t.path().join("Été à la mer")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reconnait_deux_noms_du_meme_fichier() {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("a"), [1u8; 5000]).unwrap();
+        fs::write(t.path().join("c"), [1u8; 5000]).unwrap();
+        fs::hard_link(t.path().join("a"), t.path().join("b")).unwrap();
+        let all = list_linked(t.path()).unwrap();
+        let id = |n: &str| all.iter().find(|e| e.name == n).unwrap().id;
+        assert_eq!(all.len(), 3);
+        assert!(id("a").is_some() && id("a") == id("b") && id("a") != id("c"), "{all:?}");
+        assert!(all.iter().all(|e| e.size == 5000 && e.newest.is_some()));
     }
 
     /// Les deux façons de Windows de compresser un fichier sans que cela se voie.

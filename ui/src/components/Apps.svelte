@@ -14,10 +14,12 @@
   const idle = (a: AppInfo) => isIdle(a.lastUsed, report.at);
   // Sans date connue : à la fin, jamais parmi les oubliées.
   const age = (a: AppInfo) => (a.lastUsed === null ? -1 : report.at - a.lastUsed);
+  /** L'application et ses données. */
+  const weight = (a: AppInfo) => a.bytes + (a.data ?? 0);
   const compare: Record<Sort, (a: AppInfo, b: AppInfo) => number> = {
     name: (a, b) => a.name.localeCompare(b.name, "fr"),
-    used: (a, b) => age(b) - age(a) || b.bytes - a.bytes,
-    size: (a, b) => b.bytes - a.bytes,
+    used: (a, b) => age(b) - age(a) || weight(b) - weight(a),
+    size: (a, b) => weight(b) - weight(a),
   };
   const plain = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
   const list = $derived.by(() => {
@@ -25,8 +27,8 @@
     const l = report.apps.filter((a) => (!idleOnly || idle(a)) && plain(a.name).includes(q)).sort(compare[sort]);
     return reverse ? l.reverse() : l;
   });
-  const total = $derived(list.reduce((t, a) => t + a.bytes, 0));
-  const biggest = $derived(Math.max(1, ...report.apps.map((a) => a.bytes)));
+  const total = $derived(list.reduce((t, a) => t + weight(a), 0));
+  const biggest = $derived(Math.max(1, ...report.apps.map(weight)));
   const app = $derived(report.apps.find((a) => a.id === selected) ?? list[0]);
 
   // Frise : les douze derniers mois.
@@ -82,7 +84,7 @@
                 </span>
               </td>
               <td class="num">{#if a.lastUsed !== null}{date(a.lastUsed)}<span class="small">{ago(a.lastUsed, report.at)}</span>{:else}Inconnue<span class="small">Aucune trace</span>{/if}</td>
-              <td><span class="size"><span class="num">{size(a.bytes)}</span><i><b style:width="{(a.bytes / biggest) * 100}%"></b></i></span></td>
+              <td title={a.data ? `Application : ${size(a.bytes)}, données : ${size(a.data)}` : undefined}><span class="size"><span class="num">{size(weight(a))}</span><i><b style:width="{(weight(a) / biggest) * 100}%"></b></i></span></td>
             </tr>
           {/each}
         </tbody>

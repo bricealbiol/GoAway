@@ -12,6 +12,8 @@ use goaway_clean::uninstall::{self as removal, Binned, Leftover};
 use goaway_clean::{Outcome, Request};
 use goaway_core::apps::{App, Steam, collect, read_steam};
 use goaway_core::history::History;
+use goaway_core::inside::{self, Contents};
+use goaway_core::key::key;
 use goaway_core::machine::Machine;
 use goaway_core::scan::Progress;
 use goaway_core::{Report, win};
@@ -327,6 +329,25 @@ fn cancel(session: State<'_, Session>) {
     }
 }
 
+/// Ce que contient un bloc de la carte. `trail` : les sous-dossiers où l'on est entré.
+#[tauri::command(async)]
+fn contents(session: State<'_, Session>, kind: String, id: String, trail: Vec<String>) -> Result<Contents, String> {
+    let list = if kind == "app" { "apps" } else { "items" };
+    let base = location(&session, list, &id).ok_or("Cet élément n’a pas d’emplacement connu.")?;
+    let own = if kind == "app" { format!("app:{id}") } else { id };
+    // Les dossiers qui ont leur propre bloc sont déjà comptés ailleurs sur la carte.
+    let counted: Vec<(String, u64)> = lock(&session.report)
+        .as_ref()
+        .and_then(|r| r["items"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|i| i["id"] != own.as_str() && !i["id"].as_str().is_some_and(|id| id.starts_with("cache:")))
+        .filter_map(|i| Some((key(i["location"].as_str()?), i["bytes"].as_u64()?)))
+        .collect();
+    let dir = inside::descend(&base, &trail).ok_or("Ce dossier n’existe plus. Relancez l’analyse.")?;
+    inside::contents(&dir, &counted).map_err(|_| "Windows ne laisse pas lire ce dossier.".into())
+}
+
 /// Ouvre l'Explorateur sur un dossier du dernier rapport.
 ///
 /// L'interface donne un identifiant, pas un chemin : elle ne peut donc pas faire
@@ -394,6 +415,7 @@ pub fn run() {
             analyse,
             cancel,
             reveal,
+            contents,
             prepare,
             clean,
             uninstall,

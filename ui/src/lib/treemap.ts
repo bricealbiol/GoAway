@@ -1,6 +1,6 @@
 import type { Category, Item } from "./types";
 
-export interface Tile {
+export interface Block {
   id: string;
   label: string;
   /** Nom court, pour tenir dans le bloc. */
@@ -8,17 +8,11 @@ export interface Tile {
   bytes: number;
   category: Category | "free";
   detail: string | null;
-  location: string | null;
-  /** Éléments trop petits pour avoir leur propre bloc. */
-  merged: Item[];
-  x: number;
-  y: number;
-  w: number;
-  h: number;
+  /** Ce que ce bloc réunit : une marque, ou des éléments trop petits. */
+  merged: Block[];
 }
-
-type Block = Omit<Tile, "x" | "y" | "w" | "h">;
 interface Rect { x: number; y: number; w: number; h: number }
+export type Tile = Block & Rect;
 
 /** En dessous, un bloc ne peut pas porter son nom. */
 const MIN_AREA = 3600;
@@ -78,19 +72,41 @@ export function squarify<T extends { bytes: number }>(items: T[], r: Rect): (T &
   return out;
 }
 
-const block = (i: Item): Block => ({ id: i.id, label: i.label, short: SHORT[i.id] ?? i.label, bytes: i.bytes, category: i.category, detail: i.detail, location: i.location, merged: [] });
+const byWeight = (a: { bytes: number }, b: { bytes: number }) => b.bytes - a.bytes;
+/** « Montage version 2.1.4 » : la version prend la place du nom. */
+const shorten = (label: string) => label.replace(/\s+(version\s+)?v?\d+(\.\d+)+.*$/i, "") || label;
+export const block = (i: Item): Block => ({ id: i.id, label: i.label, short: SHORT[i.id] ?? shorten(i.label), bytes: i.bytes, category: i.category, detail: i.detail, merged: [] });
+
+/** Un bloc par élément, ou par marque quand plusieurs éléments vont ensemble. */
+export function blocks(items: Item[]): Block[] {
+  const groups = new Map<string, Item[]>();
+  for (const i of items) {
+    const key = i.group ? `groupe:${i.category}:${i.group}` : i.id;
+    groups.set(key, [...(groups.get(key) ?? []), i]);
+  }
+  return [...groups]
+    .map(([id, of]): Block => {
+      const first = of[0]!;
+      if (of.length === 1) return block(first);
+      return { id, label: first.group!, short: first.group!, bytes: sum(of), category: first.category, detail: null, merged: of.map(block).sort(byWeight) };
+    })
+    .sort(byWeight);
+}
+
+/** Identifiants des éléments du rapport que réunit un bloc. */
+export const leaves = (b: Block): string[] => (b.merged.length ? b.merged.flatMap(leaves) : [b.id]);
 
 /** Regroupe les petits éléments d'une catégorie, jusqu'à ce que chaque bloc soit lisible. */
 export function mergeSmall(items: Item[], minBytes: number): Block[] {
-  const sorted = [...items].sort((a, b) => b.bytes - a.bytes);
+  const sorted = blocks(items);
   let cut = sorted.findIndex((i) => i.bytes < minBytes);
-  if (cut === -1 || sorted.length - cut < 2) return sorted.map(block);
+  if (cut === -1 || sorted.length - cut < 2) return sorted;
   // Le groupe « autres » doit lui-même être assez grand pour se lire.
   while (cut > 1 && sum(sorted.slice(cut)) < minBytes) cut--;
   const rest = sorted.slice(cut);
   return [
-    ...sorted.slice(0, cut).map(block),
-    { id: `autres:${rest[0]!.category}`, label: `${rest.length} autres`, short: `${rest.length} autres`, bytes: sum(rest), category: rest[0]!.category, detail: null, location: null, merged: rest },
+    ...sorted.slice(0, cut),
+    { id: `autres:${rest[0]!.category}`, label: `${rest.length} autres`, short: `${rest.length} autres`, bytes: sum(rest), category: rest[0]!.category, detail: null, merged: rest },
   ];
 }
 
@@ -120,6 +136,8 @@ function strips<T extends { bytes: number }>(items: T[], r: Rect, down: boolean)
   });
 }
 
+const place = ({ x, y, w, h }: Rect): Rect => ({ x, y, w, h });
+
 /** Largeur approximative d'un texte, marges comprises. */
 const textWidth = (s: string) => s.length * 7.4 + 22;
 
@@ -130,8 +148,8 @@ export function readable(t: Tile): boolean {
 }
 
 /** Parmi plusieurs découpages, garde celui où le plus de noms se lisent. */
-function arrange(blocks: Block[], r: Rect): Tile[] {
-  const sorted = [...blocks].sort((a, b) => b.bytes - a.bytes);
+function arrange(list: Block[], r: Rect): Tile[] {
+  const sorted = [...list].sort((a, b) => b.bytes - a.bytes);
   const all = sum(sorted);
   const tries: Tile[][] = [squarify(sorted, r), strips(sorted, r, true), strips(sorted, r, false)];
   // Les plus gros d'un côté, le reste empilé à côté ou dessous.
@@ -140,13 +158,24 @@ function arrange(blocks: Block[], r: Rect): Tile[] {
     const rest = sorted.slice(n);
     for (const side of [true, false]) {
       const halves = strips([{ bytes: sum(big) }, { bytes: sum(rest) }], r, side);
+      for (const d of [true, false]) tries.push([...strips(big, halves[0]!, d), ...squarify(rest, halves[1]!)]);
       for (const d1 of [true, false]) for (const d2 of [true, false]) tries.push([...strips(big, halves[0]!, d1), ...strips(rest, halves[1]!, d2)]);
+    }
+  }
+  // « 140 autres » n'explique rien : même gros, ce bloc va au bout, jamais en premier.
+  const others = sorted.find((b) => b.id.startsWith("autres:"));
+  const named = sorted.filter((b) => b !== others);
+  if (others && named.length > 2) {
+    if (others.bytes > named[0]!.bytes) tries.length = 0;
+    for (const down of [true, false]) {
+      const halves = strips([{ bytes: sum(named) }, { bytes: others.bytes }], r, down);
+      tries.push([...squarify(named, halves[0]!), { ...others, ...place(halves[1]!) }]);
     }
   }
   const score = (tiles: Tile[]) =>
     tiles.reduce((t, b) => {
       const ratio = Math.max(b.w / b.h, b.h / b.w);
-      return t + (readable(b) ? 1 + b.bytes / all : 0) - Math.max(0, ratio - 4) * 0.05;
+      return t + (readable(b) ? 1 + b.bytes / all : 0) - Math.max(0, ratio - 4) * 0.05 - (Math.min(b.w, b.h) < 10 ? 3 : 0);
     }, 0);
   let best = tries[0]!;
   // À égalité, le premier (le plus carré) l'emporte.
@@ -167,7 +196,7 @@ export function layout(items: Item[], free: number, width: number, height: numbe
 
   const cleanable = gather([mergeSmall(of("removable"), minBytes), mergeSmall(of("review"), minBytes)].filter((g) => g.length), minBytes);
   const right: Block[][] = [
-    free > 0 ? [{ id: "free", label: "Libre", short: "Libre", bytes: free, category: "free" as const, detail: null, location: null, merged: [] }] : [],
+    free > 0 ? [{ id: "free", label: "Libre", short: "Libre", bytes: free, category: "free" as const, detail: null, merged: [] }] : [],
     ...cleanable.sort((a, b) => sum(b) - sum(a)),
   ].filter((g) => g.length);
   const rightBytes = sum(right.flat());
@@ -190,7 +219,7 @@ export function layout(items: Item[], free: number, width: number, height: numbe
   for (const b of bands) tiles.push(...arrange(b.blocks, b));
   if (filler.length) tiles.push(...arrange(filler, { x: width - cw, y: rightHeight, w: cw, h: height - rightHeight }));
 
-  const groups = groupsOf(gather(kept.map((g) => g.filter((b) => !filler.includes(b))).filter((g) => g.length), minBytes));
+  const groups = groupsOf(gather(kept.map((g) => g.filter((b) => !filler.includes(b))).filter((g) => g.length), 6 * minBytes));
   for (const g of squarify(groups, { x: 0, y: 0, w: width - cw, h: height })) tiles.push(...arrange(g.blocks, g));
   return tiles;
 }

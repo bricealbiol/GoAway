@@ -40,7 +40,14 @@ pub struct Item {
     pub app: Option<String>,
     /// Dossier de données sans application connue : sans doute un reste.
     pub orphan: bool,
+    /// Nom commun aux blocs d'un même programme ou d'un même éditeur.
+    pub group: Option<String>,
 }
+
+/// Nom du groupe des dossiers qui ne servent plus à personne.
+pub const REMAINS: &str = "Restes d’applications";
+/// Éditeurs trop vastes pour que leur nom explique quelque chose.
+const BROAD: &[&str] = &["microsoft", "google", "windows"];
 
 /// Une application inutilisée depuis 6 mois mérite un coup d'œil…
 pub const IDLE_SECS: i64 = 182 * 86_400;
@@ -80,6 +87,23 @@ const SYSTEM_ROOT: &[&str] = &[
     "onedrivetemp",
     "inetpub",
 ];
+
+/// Ce que contient C:\Windows, en parts qui expliquent quelque chose.
+const WINDOWS_PARTS: &[(&str, &str, &str, &str)] = &[
+    ("windows-pilotes", "Pilotes", "System32/DriverStore", "Pilotes de votre matériel, parfois en plusieurs versions"),
+    ("windows-reserve", "Composants en réserve", "WinSxS", "Anciennes versions et fonctions désactivées, gardées par Windows"),
+    ("windows-installateurs", "Installateurs gardés", "Installer", "Nécessaires pour réparer ou désinstaller vos applications"),
+    ("windows-maj", "Mises à jour", "SoftwareDistribution", "Téléchargements et historique de Windows Update"),
+    ("windows-temp", "Temporaires de Windows", "Temp", "Fichiers temporaires du système"),
+    (CRASHES, "Plantages du système", "LiveKernelReports", CRASHES_DETAIL),
+    (CRASHES, "Plantages du système", "Minidump", CRASHES_DETAIL),
+    (SYSTEM, "Système", "", "Le dossier C:\\Windows, sans ce qui a son propre bloc"),
+];
+const CRASHES: &str = "windows-plantages";
+const CRASHES_DETAIL: &str = "Copies de la mémoire enregistrées lors d’un écran bleu ou d’un blocage";
+const SYSTEM: &str = "windows-systeme";
+/// Dossiers laissés à la racine par une mise à niveau de Windows.
+const UPGRADE: &[&str] = &["$winreagent", "$windows.~bt", "$windows.~ws", "$sysreset", "$getcurrent"];
 
 fn folder_label(f: UserFolder) -> (&'static str, &'static str) {
     match f {
@@ -167,10 +191,17 @@ fn claims(tree: &Tree, m: &Machine, apps: &[App]) -> Vec<Claim> {
         out.push(folder(p, "autres-programmes".into(), "Autres programmes", Category::Apps, Some("Programmes sans entrée dans la liste de Windows, applications du Store")));
     }
     out.push(folder(&m.program_data, "donnees-communes".into(), "Données communes", Category::Apps, Some("Données partagées entre les comptes du PC")));
+    for (id, label, dir, detail) in WINDOWS_PARTS {
+        let path = dir.split('/').filter(|p| !p.is_empty()).fold(m.windows.clone(), |p, d| p.join(d));
+        out.push(Claim { location: None, ..folder(&path, id.to_string(), label, Category::Windows, Some(detail)) });
+    }
     for d in &tree.dir.children {
         let name = d.name.to_string_lossy();
         let low = name.to_lowercase();
-        if !SYSTEM_ROOT.contains(&low.as_str()) {
+        if UPGRADE.contains(&low.as_str()) {
+            let detail = Some("Dossiers laissés par une mise à niveau de Windows");
+            out.push(Claim { location: None, ..folder(&tree.root.join(&d.name), "windows-niveau".into(), "Mise à niveau de Windows", Category::Windows, detail) });
+        } else if !SYSTEM_ROOT.contains(&low.as_str()) {
             out.push(folder(&tree.root.join(&d.name), format!("racine:{low}"), &name, Category::Files, Some("Dossier à la racine du disque")));
         }
     }
@@ -195,6 +226,7 @@ pub fn cache_item(c: &Cache) -> Item {
         location: c.location.clone(),
         app: None,
         orphan: false,
+        group: None,
     }
 }
 
@@ -206,8 +238,78 @@ fn find_owners(items: &mut BTreeMap<String, Item>, m: &Machine, apps: &[App], kn
         let Some(name) = item.location.as_deref().map(|l| l.rsplit(['\\', '/']).next().unwrap_or(l).to_string()) else { continue };
         // Les données d'une appli du Store portent son nom exact.
         let store = apps.iter().find(|a| a.store.as_ref().is_some_and(|s| s.family.eq_ignore_ascii_case(&name)));
-        item.app = store.or_else(|| names::owner(apps, key, &name)).map(|a| a.id.clone());
+        if let Some(a) = store {
+            item.label = a.name.clone();
+        }
+        // « Microsoft\Edge » se lit « Microsoft Edge ».
+        let owner = store.or_else(|| names::owner(apps, key, &name)).or_else(|| names::owner(apps, key, &item.label));
+        item.app = owner.map(|a| a.id.clone());
         item.orphan = item.app.is_none() && item.location.as_deref().is_some_and(|l| names::orphan(m, known, Path::new(l)));
+        if item.orphan {
+            item.category = Category::Review;
+        } else if item.category == Category::Apps && apps.iter().any(|a| a.kind == Kind::Game && Some(&a.id) == item.app.as_ref()) {
+            item.category = Category::Games;
+        }
+    }
+}
+
+/// Réunit les blocs d'un même programme, ou d'un même éditeur : « NVIDIA » plutôt que six
+/// dossiers du même nom éparpillés sur la carte.
+fn find_groups(items: &mut BTreeMap<String, Item>, apps: &[App]) {
+    /// Nom d'un éditeur, en lettres et chiffres, et tel qu'on l'affiche.
+    fn maker(publisher: &str) -> Option<(String, String)> {
+        let label = names::brand(publisher);
+        let key = names::plain(&label);
+        (key.chars().count() >= 3 && !BROAD.iter().any(|b| key.starts_with(b)) && !names::shared_place(&key)).then_some((key, label))
+    }
+    let mut makers: Vec<(String, String)> = apps.iter().filter_map(|a| maker(a.publisher.as_deref()?)).collect();
+    // Du plus court au plus long : « Nacre » réunit aussi « Nacre Europe ».
+    makers.sort_by_key(|(k, _)| k.len());
+    let maker = |publisher: &str| {
+        let (key, label) = maker(publisher)?;
+        Some(makers.iter().find(|(_, short)| names::same_start(short, &label)).cloned().unwrap_or((key, label)))
+    };
+    struct Member<'a> {
+        id: String,
+        label: String,
+        app: Option<&'a App>,
+    }
+    let mut found: BTreeMap<(String, bool), Vec<Member>> = BTreeMap::new();
+    for (id, item) in items.iter_mut() {
+        if item.orphan {
+            item.group = Some(REMAINS.into());
+            continue;
+        }
+        let data = id.starts_with("sous:");
+        if !matches!(item.category, Category::Apps | Category::Games) || !data && !id.starts_with("app:") {
+            continue;
+        }
+        let app = apps
+            .iter()
+            .find(|a| Some(&a.id) == item.app.as_ref() || id.strip_prefix("app:") == Some(a.id.as_str()))
+            .or_else(|| apps.iter().find(|a| names::plain(&a.name) == names::plain(&item.label)));
+        let of_app = |a: &App| (format!("app:{}", a.id), names::without_version(&a.name));
+        let (key, label) = match app {
+            // Chaque jeu garde son bloc, même si l'éditeur en a fait dix.
+            Some(a) if a.kind == Kind::Game => of_app(a),
+            Some(a) => a.publisher.as_deref().and_then(maker).unwrap_or_else(|| of_app(a)),
+            None => {
+                let Some((key, label)) = maker(&item.label) else { continue };
+                let same = |k: &str| k == key || key.len() >= 5 && k.starts_with(&key) || k.len() >= 5 && key.starts_with(k);
+                makers.iter().filter(|(k, _)| same(k)).max_by_key(|(k, _)| k.len()).cloned().unwrap_or((key, label))
+            }
+        };
+        found.entry((key, item.category == Category::Games)).or_default().push(Member { id: id.clone(), label, app });
+    }
+    for members in found.into_values().filter(|m| m.len() > 1) {
+        // Tout est à une seule application : son nom dit mieux que celui de l'éditeur.
+        let one = members[0].app.filter(|a| members.iter().all(|m| m.app.is_some_and(|b| b.id == a.id)));
+        let label = one.map_or_else(|| members[0].label.clone(), |a| names::without_version(&a.name));
+        for m in members {
+            if let Some(i) = items.get_mut(&m.id) {
+                i.group = Some(label.clone());
+            }
+        }
     }
 }
 
@@ -239,6 +341,13 @@ pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache], kno
             }
         }
     }
+    // Ce gros fichier est posé directement dans C:\Windows.
+    let dump = std::fs::symlink_metadata(m.windows.join("MEMORY.DMP")).map_or(0, |d| d.len());
+    let dump = claims.iter().position(|c| c.id == SYSTEM).map_or(0, |i| {
+        let dump = dump.min(own[i]);
+        own[i] -= dump;
+        dump
+    });
     for (k, bytes) in caches.iter().flat_map(|c| &c.places) {
         if let Some(i) = owner(&claims, k, true) {
             own[i] = own[i].saturating_sub(*bytes);
@@ -248,9 +357,10 @@ pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache], kno
     let mut items: BTreeMap<String, Item> = BTreeMap::new();
     let mut add = |id: String, label: String, category, bytes: u64, detail: Option<String>, location: Option<String>| {
         if bytes > 0 {
-            items.entry(id.clone()).and_modify(|i| i.bytes += bytes).or_insert(Item { id, label, category, bytes, detail, location, app: None, orphan: false });
+            items.entry(id.clone()).and_modify(|i| i.bytes += bytes).or_insert(Item { id, label, category, bytes, detail, location, app: None, orphan: false, group: None });
         }
     };
+    add(CRASHES.into(), "Plantages du système".into(), Category::Windows, dump, Some(CRASHES_DETAIL.into()), None);
     for (c, bytes) in claims.into_iter().zip(own) {
         let idle = apps.iter().any(|a| a.key.as_ref() == Some(&c.key) && a.last_used.is_some_and(|t| m.now - t > IDLE_SECS));
         let category = if idle && bytes >= REVIEW_BYTES { Category::Review } else { c.category };
@@ -277,21 +387,23 @@ pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache], kno
 
     find_owners(&mut items, m, apps, known);
 
-    // Windows est ce qui reste. Mesurer C:\Windows le compterait en double, car
-    // beaucoup de ses fichiers ont plusieurs noms pour un seul contenu. Ce reste
-    // comprend aussi ce qu'on n'a pas le droit de lire (points de restauration…).
+    find_groups(&mut items, apps);
+    for a in apps.iter_mut() {
+        a.data = items.values().filter(|i| i.app.as_ref() == Some(&a.id)).map(|i| i.bytes).sum();
+    }
+
+    // Tout le reste est occupé, mais illisible sans droits administrateur.
     let used = m.total.saturating_sub(m.free);
     let known: u64 = items.values().map(|i| i.bytes).sum();
     let rest = used.saturating_sub(known);
     let system = inside(&path_key(&m.windows), tree.root_key());
     if rest > 0 {
-        let (id, label, category, detail) = if system {
-            ("windows", "Windows", Category::Windows, "Système, points de restauration et dossiers protégés")
-        } else {
-            // Sur un autre disque, il n'y a pas de Windows : seulement ce qu'on ne peut pas lire.
-            ("protege", "Dossiers protégés", Category::Files, "Corbeille, points de restauration et dossiers illisibles")
-        };
-        items.insert(id.into(), Item { id: id.into(), label: label.into(), category, bytes: rest, detail: Some(detail.into()), location: None, app: None, orphan: false });
+        let (label, category) = if system { ("Protégé par Windows", Category::Windows) } else { ("Dossiers protégés", Category::Files) };
+        let detail = "Points de restauration, index du disque et dossiers que Windows ne laisse pas lire";
+        items.insert(
+            "protege".into(),
+            Item { id: "protege".into(), label: label.into(), category, bytes: rest, detail: Some(detail.into()), location: None, app: None, orphan: false, group: None },
+        );
     }
     let mut list: Vec<Item> = items.into_values().collect();
     list.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));

@@ -175,7 +175,11 @@ try {
   await tab("Vue d’ensemble").click();
   await page.getByTitle("Ne voir que : Applications").click();
   await page.getByRole("button", { name: /^Jeu Essai Launcher, / }).click();
+  // Ce que contient le bloc, et un dossier où l'on entre.
+  await page.locator("aside .part", { hasText: "data.pak" }).waitFor({ timeout: 30_000 });
   await shot("8-bloc-ouvert");
+  await page.locator("aside .part button", { hasText: "Saves" }).click();
+  await page.locator("aside .part", { hasText: "partie.sav" }).waitFor({ timeout: 30_000 });
   await page.getByRole("button", { name: "Désinstaller" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Désinstaller" }).click();
   await page.waitForTimeout(1000);
