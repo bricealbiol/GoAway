@@ -174,7 +174,10 @@ try {
   // Désinstallation, en partant de la carte comme quelqu'un qui repère un jeu.
   await tab("Vue d’ensemble").click();
   await page.getByTitle("Ne voir que : Applications").click();
-  await page.getByRole("button", { name: /^Jeu Essai Launcher, / }).click();
+  // Les deux applications de cet éditeur n'ont qu'un bloc.
+  await page.getByRole("button", { name: /^Studio Essai, / }).click();
+  await shot("8-marque");
+  await page.locator("aside .pick", { hasText: "Jeu Essai Launcher" }).click();
   // Ce que contient le bloc, et un dossier où l'on entre.
   await page.locator("aside .part", { hasText: "data.pak" }).waitFor({ timeout: 30_000 });
   await shot("8-bloc-ouvert");
