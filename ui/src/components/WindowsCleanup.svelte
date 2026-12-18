@@ -7,11 +7,13 @@
 
   let dialog = $state<HTMLDialogElement>();
   const chosen = $derived(windows.found.filter((f) => windows.picked[f.task]));
-  const total = $derived(chosen.reduce((t, f) => t + f.bytes, 0));
-  const exact = $derived(chosen.every((f) => f.exact));
+  const total = $derived(chosen.reduce((t, f) => t + (f.bytes ?? 0), 0));
+  const exact = $derived(chosen.every((f) => f.exact || f.bytes === null));
+  /** Seulement ce dont on ignore la taille. */
+  const blind = $derived(chosen.length > 0 && total === 0);
   const freed = $derived(windows.done.reduce((t, d) => t + d.bytes, 0));
   const upTo = (exact: boolean, bytes: number) => (exact ? size(bytes) : `jusqu’à ${size(bytes)}`);
-  const amount = (f: WindowsFound) => upTo(f.exact, f.bytes);
+  const amount = (f: WindowsFound) => (f.bytes === null ? "Taille inconnue" : upTo(f.exact, f.bytes));
 
   async function confirm() {
     dialog?.close();
@@ -46,7 +48,7 @@
         <p class="muted after">{TASKS[f.task].after}</p>
       </div>
     {/each}
-    <button class="btn primary" disabled={busy || !chosen.length} onclick={() => dialog?.showModal()}>{chosen.length ? `Supprimer ${upTo(exact, total)}` : "Rien de coché"}</button>
+    <button class="btn primary" disabled={busy || !chosen.length} onclick={() => dialog?.showModal()}>{!chosen.length ? "Rien de coché" : blind ? "Nettoyer les composants" : `Supprimer ${upTo(exact, total)}`}</button>
   {:else if windows.phase === "found"}
     <p>Rien d’utile à supprimer dans Windows pour l’instant.</p>
   {:else if windows.phase === "done"}
@@ -65,7 +67,7 @@
 </section>
 
 <dialog bind:this={dialog} aria-labelledby="windows-question">
-  <h2 id="windows-question">Supprimer {upTo(exact, total)} de Windows ?</h2>
+  <h2 id="windows-question">{blind ? "Nettoyer les composants de Windows ?" : `Supprimer ${upTo(exact, total)} de Windows ?`}</h2>
   <p class="muted">Rien ne passe par la corbeille : vous ne pourrez pas revenir en arrière.</p>
   <div class="list">
     {#each chosen as f (f.task)}<div class="row"><span>{TASKS[f.task].name}<span class="small">{TASKS[f.task].after}</span></span><span class="num">{amount(f)}</span></div>{/each}

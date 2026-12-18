@@ -18,7 +18,7 @@ export const TASKS: Record<Task, { name: string; detail: string; after: string }
   components: {
     name: "Composants remplacés",
     detail: "Anciennes versions gardées après les mises à jour de Windows",
-    after: "L’outil de Windows s’en charge. Les mises à jour actuelles peuvent toujours être désinstallées.",
+    after: "Windows conseille ce nettoyage, mais ne dit pas d’avance ce qu’il rendra. Les mises à jour actuelles peuvent toujours être désinstallées.",
   },
   restore: {
     name: "Anciens points de restauration",

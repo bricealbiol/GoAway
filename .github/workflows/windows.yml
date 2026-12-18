@@ -16,7 +16,7 @@ concurrency:
 jobs:
   installateur:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -78,6 +78,14 @@ jobs:
           node essais/appli.mjs $installed D 10
           exit $LASTEXITCODE
         timeout-minutes: 15
+      # Même chose pour Windows lui-même : faux pilote, faux plantages, vieilles mises à jour.
+      - name: Nettoyer Windows
+        shell: pwsh
+        run: |
+          ./essais/windows.ps1
+          node essais/windows.mjs "$env:LOCALAPPDATA\GoAway\goaway.exe"
+          exit $LASTEXITCODE
+        timeout-minutes: 25
       - uses: actions/upload-artifact@v7
         if: always()
         with:

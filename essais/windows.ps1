@@ -18,8 +18,8 @@ New-Fichier "$w\SoftwareDistribution\Download\essai-recent.cab" 15 3
 
 # Windows n'accepte un pilote que signé : un certificat fait pour l'occasion suffit ici.
 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Studio Essai' -CertStoreLocation Cert:\LocalMachine\My
-Export-Certificate $cert -FilePath "$env:RUNNER_TEMP\essai.cer" | Out-Null
-foreach ($store in 'Root', 'TrustedPublisher') { Import-Certificate "$env:RUNNER_TEMP\essai.cer" -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null }
+Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\essai.cer" | Out-Null
+foreach ($store in 'Root', 'TrustedPublisher') { Import-Certificate -FilePath "$env:RUNNER_TEMP\essai.cer" -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null }
 $inf2cat = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter Inf2Cat.exe -ErrorAction SilentlyContinue | Select-Object -First 1
 foreach ($v in @('1', '01/01/2025'), @('2', '06/01/2026')) {
   $dir = "$env:RUNNER_TEMP\pilote$($v[0])"

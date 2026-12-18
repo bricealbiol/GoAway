@@ -112,7 +112,7 @@ const inWindows: WindowsFound[] = [
   { task: "sharing", bytes: 1.1 * GO, exact: true, count: 1, lines: [] },
   { task: "drivers", bytes: 4.6 * GO, exact: true, count: 2, lines: [{ label: "Nacre, affichage, version 31.0.15.8129 du 12/06/2026", bytes: 2.4 * GO, at: null }, { label: "Nacre, affichage, version 31.0.15.7640 du 02/03/2026", bytes: 2.2 * GO, at: null }] },
   { task: "restore", bytes: 12 * GO, exact: false, count: 2, lines: [{ label: "Windows Update", bytes: null, at: now - 9 * DAY }, { label: "Installation d’un pilote", bytes: null, at: now - 21 * DAY }] },
-  { task: "components", bytes: 5.7 * GO, exact: false, count: 3, lines: [] },
+  { task: "components", bytes: null, exact: false, count: 3, lines: [] },
 ];
 let updateListener: (part: number | null) => void = () => {};
 export function onUpdateProgress(handler: (part: number | null) => void) {
@@ -158,7 +158,7 @@ export async function call(command: string, args?: Record<string, unknown>): Pro
         await new Promise((r) => setTimeout(r, 40));
       }
     if (command === "look_windows") return params.has("propre") ? [] : inWindows;
-    const done: WindowsDone[] = inWindows.filter((f) => tasks.includes(f.task)).map((f) => ({ task: f.task, bytes: f.exact ? f.bytes : f.bytes * 0.6, error: f.task === "drivers" ? "1 pilote est resté : Windows s’en sert encore." : null }));
+    const done: WindowsDone[] = inWindows.filter((f) => tasks.includes(f.task)).map((f) => ({ task: f.task, bytes: f.bytes === null ? 1.4 * GO : f.exact ? f.bytes : f.bytes * 0.6, error: f.task === "drivers" ? "1 pilote est resté : Windows s’en sert encore." : null }));
     return { report: { ...report, free: free + done.reduce((t, d) => t + d.bytes, 0) }, done };
   }
   if (command === "uninstall") {

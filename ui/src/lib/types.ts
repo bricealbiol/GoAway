@@ -74,8 +74,9 @@ export interface Cache {
 export type Task = "components" | "drivers" | "crashes" | "updates" | "sharing" | "restore";
 export interface WindowsFound {
   task: Task;
-  bytes: number;
-  /** Faux : Windows ne donne qu'un maximum. */
+  /** `null` : Windows ne le dit pas d'avance. */
+  bytes: number | null;
+  /** Faux : c'est un maximum. */
   exact: boolean;
   count: number;
   lines: { label: string; bytes: number | null; at: number | null }[];

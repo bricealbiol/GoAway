@@ -65,8 +65,9 @@ pub struct Line {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Found {
     pub task: Task,
-    pub bytes: u64,
-    /// Faux : Windows ne dit qu'un maximum.
+    /// `None` : Windows ne le dit pas d'avance.
+    pub bytes: Option<u64>,
+    /// Faux : c'est un maximum.
     pub exact: bool,
     pub count: usize,
     pub lines: Vec<Line>,
@@ -97,31 +98,16 @@ pub enum Reply {
     Done(Vec<Done>),
 }
 
-/// Bilan des composants, tel que DISM l'écrit avec `/English`.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct Components {
-    /// Taille de ce qui n'est pas utilisé. Une partie est indispensable : c'est un maximum.
-    pub spare: u64,
-    pub packages: usize,
-    pub recommended: bool,
-}
-
-pub fn read_components(text: &str) -> Option<Components> {
+/// Combien de paquets de composants Windows conseille-t-il d'enlever ? D'après ce que DISM
+/// écrit avec `/English`.
+///
+/// DISM donne aussi la taille des composants « non utilisés », mais presque tout doit y
+/// rester : sur un Windows d'essai, 3,8 Go annoncés en ont rendu 2 Mo. GoAway n'affiche
+/// donc aucune taille, et ne propose rien si Windows ne le conseille pas.
+pub fn read_components(text: &str) -> Option<usize> {
     let field = |name: &str| text.lines().find_map(|l| l.trim().strip_prefix(name)?.trim().strip_prefix(':').map(str::trim));
-    let size = |name: &str| field(name).and_then(read_size);
-    Some(Components {
-        spare: size("Backups and Disabled Features")? + size("Cache and Temporary Data").unwrap_or(0),
-        packages: field("Number of Reclaimable Packages")?.parse().ok()?,
-        recommended: field("Component Store Cleanup Recommended")?.eq_ignore_ascii_case("yes"),
-    })
-}
-
-/// « 4.51 GB », « 0 bytes ». Selon la région, la virgule remplace le point.
-fn read_size(text: &str) -> Option<u64> {
-    let (number, unit) = text.split_once(char::is_whitespace)?;
-    let number: f64 = number.replace(',', ".").parse().ok()?;
-    let power = ["bytes", "kb", "mb", "gb", "tb"].iter().position(|u| unit.trim().eq_ignore_ascii_case(u))?;
-    (number >= 0.0).then(|| (number * 1024f64.powi(power as i32)) as u64)
+    let packages = field("Number of Reclaimable Packages")?.parse().ok()?;
+    field("Component Store Cleanup Recommended")?.eq_ignore_ascii_case("yes").then_some(packages)
 }
 
 /// Dernier pourcentage écrit : « [=====  20.4%  ] ».
@@ -225,14 +211,10 @@ mod tests {
 
     #[test]
     fn lit_le_bilan_des_composants() {
-        let c = read_components(DISM).unwrap();
-        assert_eq!((c.packages, c.recommended), (3, true));
-        assert_eq!(c.spare, (5.75 * 1024f64.powi(3)) as u64 + 512 * 1024);
-        // Une région qui écrit les nombres avec une virgule.
-        assert_eq!(read_components(&DISM.replace("5.75", "5,75")).unwrap().spare, c.spare);
+        assert_eq!(read_components(DISM), Some(3));
+        // Deux paquets restent presque toujours : sans le conseil de Windows, on ne propose rien.
+        assert_eq!(read_components(&DISM.replace("Recommended : Yes", "Recommended : No")), None);
         assert_eq!(read_components("Error: 740\r\nElevated permissions are required"), None);
-        assert_eq!(read_size("0 bytes"), Some(0));
-        assert_eq!(read_size("beaucoup"), None);
     }
 
     #[test]

@@ -29,12 +29,12 @@ fn free() -> u64 {
 
 /// Cherche ce qui peut partir, sans rien modifier.
 pub fn look(step: Step) -> Vec<Found> {
-    Task::ALL.into_iter().filter_map(|t| look_for(t, step)).filter(|f| f.bytes >= WORTH).collect()
+    Task::ALL.into_iter().filter_map(|t| look_for(t, step)).filter(|f| f.bytes.is_none_or(|b| b >= WORTH)).collect()
 }
 
 fn look_for(task: Task, step: Step) -> Option<Found> {
     step(task, None);
-    let found = |bytes, count, lines| Some(Found { task, bytes, exact: true, count, lines });
+    let found = |bytes, count, lines| Some(Found { task, bytes: Some(bytes), exact: true, count, lines });
     match task {
         Task::Crashes => {
             let files = crashes();
@@ -54,12 +54,11 @@ fn look_for(task: Task, step: Step) -> Option<Found> {
             let (_, old) = points.split_last()?;
             let lines = old.iter().rev().map(|p| Line { label: p.name.clone(), bytes: None, at: p.at }).collect();
             // Windows ne dit pas ce que prend chaque point.
-            if old.is_empty() { None } else { Some(Found { task, bytes, exact: false, count: old.len(), lines }) }
+            if old.is_empty() { None } else { Some(Found { task, bytes: Some(bytes), exact: false, count: old.len(), lines }) }
         }
         Task::Components => {
             let (_, text) = dism("/AnalyzeComponentStore", task, step).ok()?;
-            let c = read_components(&text)?;
-            if c.recommended || c.packages > 0 { Some(Found { task, bytes: c.spare, exact: false, count: c.packages, lines: vec![] }) } else { None }
+            Some(Found { task, bytes: None, exact: false, count: read_components(&text)?, lines: vec![] })
         }
     }
 }
