@@ -5,6 +5,7 @@ set -euo pipefail
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 tag="v$version"
+[ "$(jq -r .version package.json)" = "$version" ] || { echo "Cargo.toml et package.json n'ont pas la même version." >&2; exit 1; }
 if gh release view "$tag" >/dev/null 2>&1; then
   echo "$tag est déjà publiée."
   exit 0

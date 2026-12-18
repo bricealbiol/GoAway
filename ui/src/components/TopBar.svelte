@@ -27,7 +27,7 @@
       <rect x="9.5" y="13" width="7" height="7" rx="1.5" fill="#8a979e" />
       <rect x="14.5" width="7.5" height="7.5" rx="1.5" fill="var(--accent)" />
     </svg>
-    GoAway
+    <span data-tauri-drag-region>GoAway <span class="version num">{__VERSION__}</span></span>
   </span>
   <nav aria-label="Navigation">
     {#each tabs as [id, label] (id)}
@@ -55,8 +55,14 @@
 <style>
   header { display: flex; align-items: center; gap: 32px; height: 56px; flex: none; padding: 0 12px 0 32px; border-bottom: 1px solid var(--line); }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+  .version { font-size: 12px; font-weight: 400; color: var(--muted); }
   .brand svg { pointer-events: none; }
   nav { display: flex; gap: 24px; align-self: stretch; }
+  @media (max-width: 1080px) {
+    header { gap: 20px; }
+    nav { gap: 18px; }
+    .version { display: none; }
+  }
   .tab { border: 0; border-bottom: 2px solid transparent; padding: 2px 0 0; background: none; font-weight: 500; color: var(--muted); }
   .tab[aria-current] { color: var(--ink); border-color: var(--ink); }
   .tab:hover:not(:disabled) { color: var(--ink); }
