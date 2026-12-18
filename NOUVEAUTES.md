@@ -2,6 +2,12 @@
 
 Chaque titre est un numéro de version. GitHub publie une version dès que son numéro change dans `Cargo.toml`.
 
+## 0.7.0
+
+- Désinstallation plus complète : GoAway trouve aussi les services, les tâches planifiées, les règles du pare-feu, le démarrage automatique et les réglages communs à tout le PC.
+- Windows demande l'autorisation une seule fois, et seulement s'il y a quelque chose de ce genre à enlever. Si vous refusez, le reste est quand même nettoyé.
+- Chaque réglage est copié avant d'être supprimé.
+
 ## 0.6.0
 
 - Nettoyage de Windows : anciens pilotes, copies de mémoire des plantages, vieilles mises à jour, réserve de mises à jour, composants remplacés et anciens points de restauration.

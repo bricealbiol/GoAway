@@ -51,17 +51,18 @@ Tout le code qui supprime est dans `crates/clean`.
 ## Comment se passe une désinstallation
 
 1. GoAway ouvre le programme de désinstallation prévu par l'application, ou Steam, ou Epic Games. Une application du Microsoft Store est retirée par Windows, avec ses données.
-2. Une fois l'application partie, il cherche ce qu'elle a laissé : dossier d'installation, données dans AppData et ProgramData, raccourcis, réglages du compte dans le registre, démarrage avec Windows.
+2. Une fois l'application partie, il cherche ce qu'elle a laissé : dossier d'installation, données dans AppData et ProgramData, raccourcis, réglages dans le registre, services, tâches planifiées, règles du pare-feu, démarrage avec Windows.
 3. Les restes dont le nom correspond exactement sont cochés. Ce qui ressemble à des sauvegardes, ou dont le nom est seulement proche, est montré sans être coché.
-4. Les fichiers choisis vont à la corbeille. Les clés de registre sont d'abord copiées dans `%LOCALAPPDATA%\fr.goaway.desktop\registre`.
+4. Les fichiers choisis vont à la corbeille. Le reste est d'abord copié dans `%LOCALAPPDATA%\fr.goaway.desktop\registre` : un double-clic remet un fichier `.reg` en place, et `schtasks /create /tn Nom /xml fichier.xml` une tâche. Sans copie, rien n'est supprimé.
 
-Pas encore cherchés : les services, les tâches planifiées et le registre commun à tout le PC, qui demandent les droits administrateur.
+Un service, une tâche ou une règle du pare-feu n'est proposé que si son programme était dans le dossier de l'application et n'existe plus. Ce qui est commun à tout le PC est enlevé par le second GoAway, avec l'autorisation de la personne. Il refait lui-même toute la recherche, et n'enlève que ce qu'il retrouve.
+
+Pas encore cherchés : les pilotes installés par une application et ses ajouts au menu du clic droit.
 
 ## Ce qui manque encore
 
 - Les dossiers protégés (points de restauration, autres comptes) sont comptés dans « Windows ».
 - L'analyse rapide, qui lit directement l'index du disque et demande les droits administrateur.
-- Les restes d'applications communs à tout le PC, qui demandent les droits administrateur.
 
 ## Publier une version
 
