@@ -295,3 +295,8 @@ mod tests {
         }
     }
 }
+
+#[cfg(windows)]
+pub fn debug_drivers() {
+    drivers::debug();
+}

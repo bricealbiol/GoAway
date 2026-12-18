@@ -139,3 +139,23 @@ fn devices() -> HashSet<String> {
     }
     out
 }
+
+pub fn debug() {
+    let folder = tools::windows().join("INF");
+    println!("INF {}", folder.display());
+    let used = Used::read();
+    println!("appareils {} : {:?}", used.devices.len(), used.devices.iter().filter(|d| d.starts_with("oem")).collect::<Vec<_>>());
+    for e in list(&folder).unwrap_or_default() {
+        let n = e.name.to_string_lossy().to_lowercase();
+        if !(n.starts_with("oem") && n.ends_with(".inf")) { continue; }
+        let path = wide(&folder.join(&n).to_string_lossy());
+        let mut store = [0u16; 600];
+        let ok = unsafe { SetupGetInfDriverStoreLocationW(path.as_ptr(), null(), null(), store.as_mut_ptr(), store.len() as u32, null_mut()) };
+        println!("{n} {:?} store={ok} err={} {}", e.kind, std::io::Error::last_os_error(), text(&store));
+        match version_fields(&path) {
+            None => println!("   pas de version : {}", std::io::Error::last_os_error()),
+            Some(f) => println!("   {:?} {:?} {:?}", f("DriverVer"), f("Provider"), f("ClassGuid")),
+        }
+        println!("   lu : {:?}", read(&folder, &n, &used).map(|d| d.0));
+    }
+}
