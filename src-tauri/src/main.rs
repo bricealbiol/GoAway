@@ -8,6 +8,13 @@ mod update;
 
 #[cfg(windows)]
 fn main() {
+    // Le second GoAway, sans fenêtre, qui nettoie Windows avec les droits administrateur.
+    let args: Vec<String> = std::env::args().skip(1).take(2).collect();
+    if let [what, name] = args.as_slice()
+        && what == goaway_clean::admin::ARGUMENT
+    {
+        return goaway_clean::admin::serve(name);
+    }
     app::run();
 }
 

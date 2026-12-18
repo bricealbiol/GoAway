@@ -70,6 +70,26 @@ export interface Cache {
   alike?: { count: number; bytes: number; sample?: string | null } | null;
 }
 
+/** Tâches du nettoyage de Windows. */
+export type Task = "components" | "drivers" | "crashes" | "updates" | "sharing" | "restore";
+export interface WindowsFound {
+  task: Task;
+  bytes: number;
+  /** Faux : Windows ne donne qu'un maximum. */
+  exact: boolean;
+  count: number;
+  lines: { label: string; bytes: number | null; at: number | null }[];
+}
+export interface WindowsDone {
+  task: Task;
+  bytes: number;
+  error: string | null;
+}
+export interface WindowsStep {
+  task: Task;
+  percent: number | null;
+}
+
 /** Ce que contient un dossier. */
 export interface Contents {
   parts: { name: string; bytes: number; folder: boolean }[];

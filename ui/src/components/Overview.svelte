@@ -18,10 +18,11 @@
     report: Report;
     onapp: (id: string) => void;
     oncleanup: () => void;
+    onwindows: () => void;
     onuninstall: (app: AppInfo) => void;
     ondiscard: (item: Item) => void;
   }
-  let { report, onapp, oncleanup, onuninstall, ondiscard }: Props = $props();
+  let { report, onapp, oncleanup, onwindows, onuninstall, ondiscard }: Props = $props();
 
   let hovered = $state.raw<Tile | null>(null);
   /** Élément ouvert dans le panneau de droite. */
@@ -128,7 +129,7 @@
     {#if app}
       <AppPanel {app} {report} {onuninstall} />
     {:else if item}
-      <FolderPanel {item} {report} onapp={(id) => (picked = `app:${id}`)} {ondiscard} />
+      <FolderPanel {item} {report} onapp={(id) => (picked = `app:${id}`)} {ondiscard} {onwindows} />
     {:else if level}
       <h2>{level.title}</h2>
       <p class="hero total">{size(members.reduce((t, m) => t + m.bytes, 0))}</p>

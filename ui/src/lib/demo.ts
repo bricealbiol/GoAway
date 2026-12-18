@@ -1,6 +1,6 @@
 // Données inventées, pour travailler l'interface dans un navigateur. Absent de l'application.
 import { DAY, GO } from "./format";
-import type { AppInfo, Cache, Category, Contents, Drive, Item, Leftover, Outcome, Progress, Removed, Report } from "./types";
+import type { AppInfo, Cache, Category, Contents, Drive, Item, Leftover, Outcome, Progress, Removed, Report, WindowsDone, WindowsFound, WindowsStep } from "./types";
 
 const now = Math.floor(Date.now() / 1000);
 const params = new URLSearchParams(location.search);
@@ -102,6 +102,18 @@ function removed(id: string, bytes: number, ids: number[]): Removed {
 
 let listener: (p: Progress) => void = () => {};
 let stopped = false;
+let windowsListener: (s: WindowsStep) => void = () => {};
+export function onWindowsStep(handler: (s: WindowsStep) => void) {
+  windowsListener = handler;
+  return () => (windowsListener = () => {});
+}
+const inWindows: WindowsFound[] = [
+  { task: "crashes", bytes: 2.8 * GO, exact: true, count: 3, lines: [{ label: "MEMORY.DMP", bytes: 1.9 * GO, at: now - 40 * DAY }, { label: "WATCHDOG-20261104-1812.dmp", bytes: 0.6 * GO, at: now - 44 * DAY }, { label: "USBHUB3-20260902-0911.dmp", bytes: 0.3 * GO, at: now - 107 * DAY }] },
+  { task: "sharing", bytes: 1.1 * GO, exact: true, count: 1, lines: [] },
+  { task: "drivers", bytes: 4.6 * GO, exact: true, count: 2, lines: [{ label: "Nacre, affichage, version 31.0.15.8129 du 12/06/2026", bytes: 2.4 * GO, at: null }, { label: "Nacre, affichage, version 31.0.15.7640 du 02/03/2026", bytes: 2.2 * GO, at: null }] },
+  { task: "restore", bytes: 12 * GO, exact: false, count: 2, lines: [{ label: "Windows Update", bytes: null, at: now - 9 * DAY }, { label: "Installation d’un pilote", bytes: null, at: now - 21 * DAY }] },
+  { task: "components", bytes: 5.7 * GO, exact: false, count: 3, lines: [] },
+];
 let updateListener: (part: number | null) => void = () => {};
 export function onUpdateProgress(handler: (part: number | null) => void) {
   updateListener = handler;
@@ -135,6 +147,19 @@ export async function call(command: string, args?: Record<string, unknown>): Pro
   if (command === "empty_bin") {
     const without = { ...report, free: free + 1.8 * GO, caches: caches.filter((c) => c.id !== "corbeille"), items: items.filter((i) => i.id !== "cache:corbeille") };
     return { report: without, freed: 1.8 * GO, binned: { bytes: 0, count: 0, failed: [] } } satisfies Removed;
+  }
+  if (command === "look_windows" || command === "clean_windows") {
+    if (params.has("refus")) throw "Sans votre autorisation, GoAway ne peut pas regarder dans Windows.";
+    const tasks = command === "look_windows" ? inWindows.map((f) => f.task) : (args as { tasks: string[] }).tasks;
+    const steps = Number(params.get("etapes") ?? 12);
+    for (const { task, exact } of inWindows.filter((f) => tasks.includes(f.task)))
+      for (let i = 0; i <= steps; i++) {
+        windowsListener({ task, percent: exact ? null : (i / steps) * 100 });
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    if (command === "look_windows") return params.has("propre") ? [] : inWindows;
+    const done: WindowsDone[] = inWindows.filter((f) => tasks.includes(f.task)).map((f) => ({ task: f.task, bytes: f.exact ? f.bytes : f.bytes * 0.6, error: f.task === "drivers" ? "1 pilote est resté : Windows s’en sert encore." : null }));
+    return { report: { ...report, free: free + done.reduce((t, d) => t + d.bytes, 0) }, done };
   }
   if (command === "uninstall") {
     if (params.has("refus")) throw "Désinstallation annulée.";

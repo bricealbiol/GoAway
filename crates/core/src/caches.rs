@@ -20,7 +20,7 @@ const DAY: i64 = 86_400;
 const SHADER_DAYS: i64 = 90;
 /// Une installation en cours peut encore avoir besoin de ses fichiers temporaires.
 const TEMP_DAYS: i64 = 2;
-const UPDATE_DAYS: i64 = 14;
+pub const UPDATE_DAYS: i64 = 14;
 const DOWNLOAD_DAYS: i64 = 182;
 
 #[derive(Debug, Clone, Serialize)]
@@ -277,7 +277,7 @@ pub fn list(m: &Machine, steam: &Steam) -> Vec<Spec> {
                 "windows-update",
                 "Windows Update",
                 "Fichiers d’installation téléchargés",
-                "Windows demande les droits administrateur pour ce dossier. Pour le vider : Paramètres, Système, Stockage, Fichiers temporaires.",
+                "La recherche dans Windows, plus haut, permet de les supprimer.",
                 vec![by_age(vec![m.windows.join("SoftwareDistribution/Download")], UPDATE_DAYS, "Téléchargés depuis plus de 14 jours", "Récents")],
             ),
             spec(

@@ -1,9 +1,9 @@
 //! Ouvre le programme de désinstallation d'une application.
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, WAIT_TIMEOUT};
-use windows_sys::Win32::System::Threading::WaitForSingleObject;
+use windows_sys::Win32::System::Threading::{GetProcessId, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 
 use crate::uninstall::Launch;
 
@@ -19,6 +19,11 @@ impl Process {
     pub fn running(&self) -> bool {
         // SAFETY: l'identifiant reste ouvert tant que `self` existe.
         unsafe { WaitForSingleObject(self.0, 0) == WAIT_TIMEOUT }
+    }
+
+    pub fn id(&self) -> u32 {
+        // SAFETY: l'identifiant reste ouvert tant que `self` existe.
+        unsafe { GetProcessId(self.0) }
     }
 }
 
@@ -54,12 +59,27 @@ fn remove_package(full: &str) -> Result<(), String> {
 const FAILED: &str = "Le programme de désinstallation ne s’ouvre pas. Il a peut-être déjà été supprimé.";
 
 fn execute(what: &Launch, window: isize) -> Result<Option<Process>, String> {
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (file, args) = match what {
-        Launch::Link(url) => (wide(url), vec![0]),
-        Launch::Program { path, args } => (wide(path), wide(args)),
+        Launch::Link(url) => (url.as_str(), ""),
+        Launch::Program { path, args } => (path.as_str(), args.as_str()),
         Launch::Package(_) => return Err(FAILED.into()),
     };
+    shell_execute(file, args, None, window).map_err(|cancelled| if cancelled { "Désinstallation annulée." } else { FAILED }.into())
+}
+
+/// Lance ce programme, sans fenêtre, avec les droits administrateur. Windows demande
+/// l'autorisation à la personne.
+pub fn as_admin(program: &std::path::Path, args: &str, window: isize) -> Result<Process, String> {
+    const CLOSED: &str = "Le nettoyage de Windows n’a pas pu démarrer.";
+    let program = program.to_string_lossy().into_owned();
+    let done = crate::shell::with_shell(|| shell_execute(&program, args, Some("runas"), window)).ok_or(CLOSED)?;
+    done.map_err(|cancelled| if cancelled { "Sans votre autorisation, GoAway ne peut pas regarder dans Windows." } else { CLOSED }.to_string())?.ok_or(CLOSED.into())
+}
+
+/// En cas d'échec, dit si c'est la personne qui a refusé.
+fn shell_execute(file: &str, args: &str, verb: Option<&str>, window: isize) -> Result<Option<Process>, bool> {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (file, args, verb) = (wide(file), wide(args), verb.map(wide));
     // SAFETY: les chaînes se terminent par zéro et vivent pendant tout l'appel.
     unsafe {
         let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
@@ -68,9 +88,10 @@ fn execute(what: &Launch, window: isize) -> Result<Option<Process>, String> {
         info.hwnd = window as _;
         info.lpFile = file.as_ptr();
         info.lpParameters = args.as_ptr();
-        info.nShow = SW_SHOWNORMAL;
+        info.lpVerb = verb.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+        info.nShow = if verb.is_some() { SW_HIDE } else { SW_SHOWNORMAL };
         if ShellExecuteExW(&mut info) == 0 {
-            return Err(if GetLastError() == ERROR_CANCELLED { "Désinstallation annulée." } else { FAILED }.into());
+            return Err(GetLastError() == ERROR_CANCELLED);
         }
         Ok((!info.hProcess.is_null()).then(|| Process(info.hProcess)))
     }

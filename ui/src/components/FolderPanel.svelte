@@ -9,13 +9,17 @@
     report: Report;
     onapp: (id: string) => void;
     ondiscard: (item: Item) => void;
+    onwindows: () => void;
   }
-  let { item, report, onapp, ondiscard }: Props = $props();
+  let { item, report, onapp, ondiscard, onwindows }: Props = $props();
 
   let failed = $state("");
   const app = $derived(report.apps.find((a) => a.id === item.app));
   /** Ces blocs réunissent plusieurs dossiers : en montrer un seul tromperait. */
   const several = $derived(["donnees-applis", "autres-programmes"].includes(item.id));
+
+  /** Parts de Windows que GoAway sait réduire. */
+  const cleanable = $derived(item.category === "windows" && ["windows-pilotes", "windows-reserve", "windows-plantages", "protege"].includes(item.id));
 
   async function open() {
     failed = "";
@@ -48,6 +52,7 @@
 <div class="end">
   {#if failed}<p role="alert" class="failed">{failed}</p>{/if}
   {#if item.location}<button class="btn" onclick={open}>Ouvrir l’emplacement</button>{/if}
+  {#if cleanable}<button class="btn primary" onclick={onwindows}>Voir ce qui peut partir</button>{/if}
   {#if app}
     <button class="btn primary" onclick={() => onapp(app.id)}>Voir {app.name}</button>
   {:else if item.orphan}

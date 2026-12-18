@@ -8,6 +8,8 @@
 //! - la date de chaque fichier est revérifiée au moment de le supprimer ;
 //! - un fichier ouvert par un programme est laissé, et un lien n'est jamais suivi.
 
+#[cfg(windows)]
+pub mod admin;
 pub mod bin;
 #[cfg(windows)]
 pub mod launch;
@@ -16,6 +18,7 @@ mod registry;
 mod remove;
 #[cfg(windows)]
 mod shell;
+pub mod system;
 pub mod uninstall;
 
 use std::ffi::OsStr;

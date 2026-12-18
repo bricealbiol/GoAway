@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import * as api from "./lib/api";
+  import { working } from "./lib/windows.svelte";
   import type { AppInfo, Drive, Item, Outcome, Progress, Report } from "./lib/types";
   import Apps from "./components/Apps.svelte";
   import Cleanup from "./components/Cleanup.svelte";
@@ -46,7 +47,7 @@
   });
 
   async function analyse() {
-    if (progress || cleaning) return;
+    if (progress || cleaning || working()) return;
     error = "";
     outcome = null;
     progress = { files: 0, bytes: 0 };
@@ -80,12 +81,18 @@
     tab = "apps";
   }
 
+  async function showWindows() {
+    tab = "cleanup";
+    await tick();
+    document.getElementById("windows")?.scrollIntoView({ block: "center" });
+  }
+
   // Changer de disque affiche l'écran d'analyse, pas les chiffres de l'autre disque.
   const current = $derived(report && `${report.drive}\\` === drive ? report : null);
   const info = $derived(drives.find((d) => d.path === drive));
 </script>
 
-<TopBar bind:tab bind:drive {drives} report={current} busy={progress !== null || cleaning !== null} onanalyse={analyse} />
+<TopBar bind:tab bind:drive {drives} report={current} busy={progress !== null || cleaning !== null || working()} onanalyse={analyse} />
 <UpdateNotice />
 {#if error}
   <p class="error" role="alert">{error}</p>
@@ -94,7 +101,7 @@
   {#if !current || progress}
     <Welcome {drive} {info} {progress} first={!report} onanalyse={analyse} oncancel={api.cancel} />
   {:else if tab === "overview"}
-    <Overview report={current} onapp={showApp} oncleanup={() => (tab = "cleanup")} onuninstall={(app) => (removing = { app })} ondiscard={(folder) => (removing = { folder })} />
+    <Overview report={current} onapp={showApp} oncleanup={() => (tab = "cleanup")} onwindows={showWindows} onuninstall={(app) => (removing = { app })} ondiscard={(folder) => (removing = { folder })} />
   {:else if tab === "apps"}
     <Apps report={current} bind:selected={selectedApp} onuninstall={(app) => (removing = { app })} />
   {:else}

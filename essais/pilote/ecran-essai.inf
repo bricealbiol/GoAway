@@ -1,0 +1,37 @@
+; Faux écran, pour les essais : aucun appareil ne porte ce nom.
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Monitor
+ClassGuid   = {4d36e96e-e325-11ce-bfc1-08002be10318}
+Provider    = %Editeur%
+CatalogFile = ecran-essai.cat
+DriverVer   = 01/01/2025,1.0.0.0
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Editeur%
+
+[SourceDisksFiles]
+ecran-essai.bin = 1
+
+[Manufacturer]
+%Editeur% = Ecrans,NTamd64,NTarm64
+
+[Ecrans.NTamd64]
+%Ecran% = Installer,MONITOR\ESSAI0001
+
+[Ecrans.NTarm64]
+%Ecran% = Installer,MONITOR\ESSAI0001
+
+[Installer]
+CopyFiles = Fichiers
+
+[Fichiers]
+ecran-essai.bin
+
+[Strings]
+Editeur = "Studio Essai"
+Ecran   = "Ecran Essai"

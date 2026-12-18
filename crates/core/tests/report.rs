@@ -239,6 +239,15 @@ fn windows_est_detaille() {
     let parts = ["pilotes", "reserve", "installateurs", "plantages", "systeme", "niveau"].map(|p| mo(&r, &format!("windows-{p}")));
     assert_eq!(parts, [Some(300), Some(200), Some(40), Some(561), Some(900), Some(10)]);
     assert_eq!(mo(&r, "protege"), Some(1000));
+
+    // Après un nettoyage de Windows, la carte reste juste sans relire le disque.
+    let mut after = serde_json::to_value(&r).unwrap();
+    goaway_core::after_windows(&mut after, &[("windows-pilotes", 250 * MO), ("windows-plantages", 900 * MO), ("protege", 400 * MO), ("absent", 5)]).unwrap();
+    let free = m.free + (250 + 561 + 400) * MO;
+    goaway_core::after_cleaning(&mut after, &r.caches, free).unwrap();
+    let get = |id: &str| after["items"].as_array().unwrap().iter().find(|i| i["id"] == id).map(|i| (i["bytes"].as_u64().unwrap() + MO / 2) / MO);
+    assert_eq!((get("windows-pilotes"), get("windows-plantages"), get("protege")), (Some(50), None, Some(600)));
+    assert_eq!(after["items"].as_array().unwrap().iter().map(|i| i["bytes"].as_u64().unwrap()).sum::<u64>(), m.total - free);
 }
 
 #[cfg(unix)]

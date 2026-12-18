@@ -7,7 +7,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use goaway_clean::admin::Admin;
 use goaway_clean::launch::Process;
+use goaway_clean::system::{Ask, Done, Found, Reply, Task};
 use goaway_clean::uninstall::{self as removal, Binned, Leftover};
 use goaway_clean::{Outcome, Request};
 use goaway_core::apps::{App, Steam, collect, read_steam};
@@ -28,6 +30,8 @@ pub struct Session {
     report: Mutex<Option<Value>>,
     /// Désinstallation en cours.
     removal: Mutex<Option<Removal>>,
+    /// GoAway administrateur, ouvert entre la recherche dans Windows et son nettoyage.
+    admin: Mutex<Option<Admin>>,
 }
 
 impl Session {
@@ -305,6 +309,61 @@ fn empty_bin(app: AppHandle, session: State<'_, Session>) -> Result<Removed, Str
     Ok(Removed { report, freed, binned: Binned::default() })
 }
 
+#[derive(Clone, Serialize)]
+struct WindowsStep {
+    task: Task,
+    percent: Option<f32>,
+}
+
+/// Pose une question au GoAway administrateur. Le lance s'il ne tourne pas : Windows
+/// demande alors l'autorisation à la personne.
+fn ask_admin(app: &AppHandle, session: &Session, what: &Ask) -> Result<Reply, String> {
+    let running = lock(&session.admin).take();
+    let mut admin = match running {
+        Some(a) => a,
+        None => Admin::start(window(app))?,
+    };
+    let reply = admin.ask(what, |task, percent| {
+        let _ = app.emit("windows", WindowsStep { task, percent });
+    })?;
+    // Après un nettoyage, il n'a plus rien à faire : il s'arrête et rend ses droits.
+    if *what == Ask::Look {
+        *lock(&session.admin) = Some(admin);
+    }
+    Ok(reply)
+}
+
+const UNEXPECTED: &str = "Réponse inattendue. Relancez la recherche.";
+
+/// Cherche ce qui peut partir de Windows, sans rien modifier.
+#[tauri::command(async)]
+fn look_windows(app: AppHandle, session: State<'_, Session>) -> Result<Vec<Found>, String> {
+    let _work = Running::start(&app, &session)?;
+    match ask_admin(&app, &session, &Ask::Look)? {
+        Reply::Found(found) => Ok(found),
+        _ => Err(UNEXPECTED.into()),
+    }
+}
+
+#[derive(Serialize)]
+struct WindowsCleaned {
+    report: Value,
+    done: Vec<Done>,
+}
+
+/// Nettoie Windows. L'interface donne des noms de tâches, jamais de chemin.
+#[tauri::command(async)]
+fn clean_windows(app: AppHandle, session: State<'_, Session>, tasks: Vec<Task>) -> Result<WindowsCleaned, String> {
+    let _work = Running::start(&app, &session)?;
+    let Reply::Done(done) = ask_admin(&app, &session, &Ask::Clean(tasks))? else { return Err(UNEXPECTED.into()) };
+    let (machine, steam) = current_machine(&session)?;
+    if let Some(report) = lock(&session.report).as_mut() {
+        let gone: Vec<(&str, u64)> = done.iter().map(|d| (d.task.item(), d.bytes)).collect();
+        goaway_core::after_windows(report, &gone);
+    }
+    Ok(WindowsCleaned { report: refresh(&app, &session, &machine, &steam)?, done })
+}
+
 /// Met à la corbeille un dossier du rapport qui n'appartient à aucune application.
 #[tauri::command(async)]
 fn discard_folder(app: AppHandle, session: State<'_, Session>, id: String) -> Result<Removed, String> {
@@ -425,6 +484,8 @@ pub fn run() {
             forget_uninstall,
             discard_folder,
             empty_bin,
+            look_windows,
+            clean_windows,
             crate::update::check_update,
             crate::update::install_update
         ])

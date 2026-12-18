@@ -110,6 +110,19 @@ pub fn after_cleaning(report: &mut serde_json::Value, caches: &[Cache], free: u6
     Some(())
 }
 
+/// Retire de chaque bloc de Windows ce qu'un nettoyage vient d'enlever : (bloc, octets).
+/// À faire suivre de [`after_cleaning`], qui remet la somme en accord avec le disque.
+pub fn after_windows(report: &mut serde_json::Value, gone: &[(&str, u64)]) -> Option<()> {
+    let items = report["items"].as_array_mut()?;
+    for (id, bytes) in gone {
+        if let Some(i) = items.iter_mut().find(|i| i["id"] == *id) {
+            i["bytes"] = i["bytes"].as_u64()?.saturating_sub(*bytes).into();
+        }
+    }
+    items.retain(|i| i["bytes"] != 0 || i["id"] == "protege");
+    Some(())
+}
+
 /// Met à jour un rapport après une désinstallation : l'application `id` disparaît, et les
 /// blocs liés aux dossiers `touched` sont mesurés de nouveau.
 pub fn after_uninstall(report: &mut serde_json::Value, id: Option<&str>, touched: &[std::path::PathBuf]) -> Option<()> {

@@ -2,6 +2,8 @@
   import { prepare, reveal } from "../lib/api";
   import { count, size } from "../lib/format";
   import type { Cache, Outcome, Progress, Report } from "../lib/types";
+  import { working } from "../lib/windows.svelte";
+  import WindowsCleanup from "./WindowsCleanup.svelte";
 
   interface Props {
     report: Report;
@@ -37,7 +39,9 @@
   const total = $derived(chosen.reduce((t, c) => t + going(c), 0));
   const toCheck = $derived(check.reduce((t, c) => t + c.removable, 0));
   const ids = $derived(chosen.map((c) => c.id));
-  const busy = $derived(checking || cleaning !== null);
+  const busy = $derived(checking || cleaning !== null || working());
+  /** Seulement pour le disque où Windows est installé. */
+  const hasWindows = $derived(report.items.some((i) => i.category === "windows"));
   const names = new Intl.ListFormat("fr", { type: "conjunction" });
 
   async function show(c: Cache) {
@@ -113,6 +117,7 @@
       <span class="key muted"><span><i></i>Récupérable</span>{#if check.length}<span><i class="pale"></i>À vérifier</span>{/if}<span><i class="kept"></i>Conservé</span></span>
     </div>
     {#each safe as c (c.id)}{@render group(c)}{:else}<p class="muted">Aucun cache à nettoyer sur ce disque.</p>{/each}
+    {#if hasWindows}<WindowsCleanup {busy} {onreport} />{/if}
     {#if check.length}
       <h2 class="check">À vérifier vous-même</h2>
       <p class="muted under">GoAway montre leur taille et ne les supprime pas de lui-même.</p>

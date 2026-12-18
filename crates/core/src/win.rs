@@ -65,7 +65,7 @@ pub fn drives() -> Vec<PathBuf> {
         .collect()
 }
 
-fn running() -> Vec<String> {
+pub fn running() -> Vec<String> {
     let mut out = Vec::new();
     // SAFETY: chaque identifiant ouvert est fermé ; les tampons portent leur taille.
     unsafe {

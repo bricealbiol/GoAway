@@ -1,4 +1,4 @@
-import type { Contents, Drive, Leftover, Outcome, Progress, Removed, Report } from "./types";
+import type { Contents, Drive, Leftover, Outcome, Progress, Removed, Report, Task, WindowsDone, WindowsFound, WindowsStep } from "./types";
 
 /** Vrai dans l'application, faux dans un navigateur ordinaire. */
 export const inApp = "__TAURI_INTERNALS__" in window;
@@ -28,6 +28,9 @@ export const forgetUninstall = () => call<void>("forget_uninstall");
 export const discardFolder = (id: string) => call<Removed>("discard_folder", { id });
 /** Vide la corbeille du disque analysé, définitivement. */
 export const emptyBin = () => call<Removed>("empty_bin");
+/** Cherche ce qui peut partir de Windows. La première fois, Windows demande l'autorisation. */
+export const lookWindows = () => call<WindowsFound[]>("look_windows");
+export const cleanWindows = (tasks: Task[]) => call<{ report: Report; done: WindowsDone[] }>("clean_windows", { tasks });
 /** Version plus récente de GoAway, s'il y en a une. */
 export const checkUpdate = () => call<{ version: string; notes: string | null } | null>("check_update");
 /** Télécharge et installe la nouvelle version : GoAway se ferme, puis se rouvre. */
@@ -50,4 +53,10 @@ export async function windowAction(action: "minimize" | "toggleMaximize" | "clos
 export async function onUpdateProgress(handler: (part: number | null) => void): Promise<() => void> {
   if (!inApp) return import.meta.env.DEV ? (await import("./demo")).onUpdateProgress(handler) : () => {};
   return (await import("@tauri-apps/api/event")).listen<number | null>("update", (e) => handler(e.payload));
+}
+
+/** Tâche en cours dans Windows, et son avancement de 0 à 100 quand il est connu. */
+export async function onWindowsStep(handler: (step: WindowsStep) => void): Promise<() => void> {
+  if (!inApp) return import.meta.env.DEV ? (await import("./demo")).onWindowsStep(handler) : () => {};
+  return (await import("@tauri-apps/api/event")).listen<WindowsStep>("windows", (e) => handler(e.payload));
 }
