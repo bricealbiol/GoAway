@@ -103,11 +103,15 @@ pub enum Reply {
 ///
 /// DISM donne aussi la taille des composants « non utilisés », mais presque tout doit y
 /// rester : sur un Windows d'essai, 3,8 Go annoncés en ont rendu 2 Mo. GoAway n'affiche
-/// donc aucune taille, et ne propose rien si Windows ne le conseille pas.
-pub fn read_components(text: &str) -> Option<usize> {
+/// donc aucune taille, et ne propose rien si Windows ne le conseille pas. Deux paquets
+/// restent souvent comptés après un nettoyage : s'il est récent, ils n'annoncent rien.
+pub fn read_components(text: &str, now: i64) -> Option<usize> {
     let field = |name: &str| text.lines().find_map(|l| l.trim().strip_prefix(name)?.trim().strip_prefix(':').map(str::trim));
-    let packages = field("Number of Reclaimable Packages")?.parse().ok()?;
-    field("Component Store Cleanup Recommended")?.eq_ignore_ascii_case("yes").then_some(packages)
+    let packages: usize = field("Number of Reclaimable Packages")?.parse().ok()?;
+    // « 2026-11-02 10:11:12 »
+    let last = field("Date of Last Cleanup").and_then(|d| read_wmi_date(&d.replace(['-', ':', ' '], "")));
+    let fresh = last.is_some_and(|t| now - t < 7 * 86_400);
+    (field("Component Store Cleanup Recommended")?.eq_ignore_ascii_case("yes") && !(fresh && packages <= 2)).then_some(packages)
 }
 
 /// Dernier pourcentage écrit : « [=====  20.4%  ] ».
@@ -157,9 +161,8 @@ pub fn old_drivers(all: &[Driver]) -> Vec<&Driver> {
     old
 }
 
-/// « 11/03/2026,32.0.15.9144 », à l'américaine.
-pub fn read_driver_version(text: &str) -> Option<((u16, u8, u8), [u16; 4])> {
-    let (date, version) = text.split_once(',')?;
+/// « 11/03/2026 » à l'américaine, et « 32.0.15.9144 ».
+pub fn read_driver_version(date: &str, version: &str) -> Option<((u16, u8, u8), [u16; 4])> {
     let mut d = date.trim().split(['/', '-']);
     let (month, day, year) = (d.next()?.parse().ok()?, d.next()?.parse().ok()?, d.next()?.parse().ok()?);
     let mut v = [0; 4];
@@ -211,10 +214,14 @@ mod tests {
 
     #[test]
     fn lit_le_bilan_des_composants() {
-        assert_eq!(read_components(DISM), Some(3));
-        // Deux paquets restent presque toujours : sans le conseil de Windows, on ne propose rien.
-        assert_eq!(read_components(&DISM.replace("Recommended : Yes", "Recommended : No")), None);
-        assert_eq!(read_components("Error: 740\r\nElevated permissions are required"), None);
+        // Le lendemain du dernier nettoyage, puis un mois après.
+        let (soon, later) = (1_793_700_000, 1_796_300_000);
+        assert_eq!((read_components(DISM, soon), read_components(DISM, later)), (Some(3), Some(3)));
+        let two = DISM.replace("Packages : 3", "Packages : 2");
+        assert_eq!((read_components(&two, soon), read_components(&two, later)), (None, Some(2)));
+        // Sans le conseil de Windows, on ne propose rien.
+        assert_eq!(read_components(&DISM.replace("Recommended : Yes", "Recommended : No"), later), None);
+        assert_eq!(read_components("Error: 740\r\nElevated permissions are required", later), None);
     }
 
     #[test]
@@ -265,10 +272,10 @@ mod tests {
 
     #[test]
     fn lit_la_version_d_un_pilote() {
-        assert_eq!(read_driver_version("11/03/2026,32.0.15.9144"), Some(((2026, 11, 3), [32, 0, 15, 9144])));
-        assert_eq!(read_driver_version("6/21/2006, 10.0"), Some(((2006, 6, 21), [10, 0, 0, 0])));
-        for bad in ["", "11/03/2026", "x,1.0", "11/03/2026,1.2.3.4.5"] {
-            assert_eq!(read_driver_version(bad), None, "{bad}");
+        assert_eq!(read_driver_version("11/03/2026", "32.0.15.9144"), Some(((2026, 11, 3), [32, 0, 15, 9144])));
+        assert_eq!(read_driver_version("6/21/2006", " 10.0"), Some(((2006, 6, 21), [10, 0, 0, 0])));
+        for (date, version) in [("", ""), ("11/03/2026", ""), ("x", "1.0"), ("11/03/2026", "1.2.3.4.5")] {
+            assert_eq!(read_driver_version(date, version), None, "{date} {version}");
         }
     }
 

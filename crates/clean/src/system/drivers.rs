@@ -8,8 +8,8 @@ use goaway_core::caches::folder_size;
 use goaway_core::key::{inside, key, last, parent, path_key};
 use goaway_core::list::{Kind, list};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-    DIGCF_ALLCLASSES, HDEVINFO, INFINFO_INF_NAME_IS_ABSOLUTE, SP_DEVINFO_DATA, SP_INF_INFORMATION, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
-    SetupDiGetDevicePropertyW, SetupGetInfDriverStoreLocationW, SetupGetInfInformationW, SetupQueryInfVersionInformationW,
+    DIGCF_ALLCLASSES, HDEVINFO, INF_STYLE_WIN4, INFCONTEXT, SP_DEVINFO_DATA, SetupCloseInfFile, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+    SetupDiGetDevicePropertyW, SetupFindFirstLineW, SetupGetInfDriverStoreLocationW, SetupGetStringFieldW, SetupOpenInfFileW,
 };
 use windows_sys::Win32::Devices::Properties::{DEVPKEY_Device_DriverInfPath, DEVPROP_TYPE_STRING};
 use winreg::RegKey;
@@ -47,13 +47,13 @@ fn read(folder: &Path, inf: &str, used: &Used) -> Option<(Driver, PathBuf)> {
     if last(parent(&k)?) != "filerepository" {
         return None;
     }
-    let field = version_fields(&path)?;
-    let (date, version) = read_driver_version(&field("DriverVer")?)?;
+    let v = Version::open(&path)?;
+    let (date, version) = read_driver_version(&v.field("DriverVer", 1)?, &v.field("DriverVer", 2)?)?;
     let driver = Driver {
         inf: inf.to_string(),
         original: file.file_name()?.to_string_lossy().into_owned(),
-        provider: field("Provider")?,
-        class: field("ClassGuid")?,
+        provider: v.field("Provider", 1)?,
+        class: v.field("ClassGuid", 1)?,
         date,
         version,
         bytes: folder_size(&dir),
@@ -62,25 +62,35 @@ fn read(folder: &Path, inf: &str, used: &Used) -> Option<(Driver, PathBuf)> {
     Some((driver, dir))
 }
 
-/// Lecture de la partie « Version » d'un fichier de pilote.
-fn version_fields(path: &[u16]) -> Option<impl Fn(&str) -> Option<String> + use<>> {
-    let mut size = 0;
-    // SAFETY: premier appel pour connaître la taille, second avec un tampon de cette taille,
-    // aligné sur 8 octets.
-    let info = unsafe {
-        SetupGetInfInformationW(path.as_ptr().cast(), INFINFO_INF_NAME_IS_ABSOLUTE, null_mut(), 0, &mut size);
-        let mut info = vec![0u64; (size as usize).div_ceil(8).max(1)];
-        if size == 0 || SetupGetInfInformationW(path.as_ptr().cast(), INFINFO_INF_NAME_IS_ABSOLUTE, info.as_mut_ptr().cast(), size, null_mut()) == 0 {
-            return None;
-        }
-        info
-    };
-    Some(move |name: &str| {
-        let (name, mut value) = (wide(name), [0u16; 512]);
-        // SAFETY: `info` a été rempli par Windows ; les tailles données sont exactes.
-        let ok = unsafe { SetupQueryInfVersionInformationW(info.as_ptr().cast::<SP_INF_INFORMATION>(), 0, name.as_ptr(), value.as_mut_ptr(), value.len() as u32, null_mut()) };
-        (ok != 0).then(|| text(&value)).filter(|v| !v.is_empty())
-    })
+/// Partie « Version » d'un fichier de pilote, lue par Windows : il remplace lui-même les noms
+/// comme « %Editeur% ».
+struct Version(*mut core::ffi::c_void);
+
+impl Version {
+    fn open(path: &[u16]) -> Option<Version> {
+        // SAFETY: le chemin se termine par zéro.
+        let inf = unsafe { SetupOpenInfFileW(path.as_ptr(), null(), INF_STYLE_WIN4, null_mut()) };
+        (!inf.is_null() && inf as isize != -1).then_some(Version(inf))
+    }
+
+    /// Valeur numéro `n` d'une ligne : « DriverVer = date, version » en a deux.
+    fn field(&self, name: &str, n: u32) -> Option<String> {
+        let (section, name, mut value) = (wide("Version"), wide(name), [0u16; 512]);
+        // SAFETY: le fichier est ouvert, les chaînes se terminent par zéro et la taille du
+        // tampon est exacte.
+        let ok = unsafe {
+            let mut line: INFCONTEXT = std::mem::zeroed();
+            SetupFindFirstLineW(self.0, section.as_ptr(), name.as_ptr(), &mut line) != 0 && SetupGetStringFieldW(&line, n, value.as_mut_ptr(), value.len() as u32, null_mut()) != 0
+        };
+        ok.then(|| text(&value)).filter(|v| !v.is_empty())
+    }
+}
+
+impl Drop for Version {
+    fn drop(&mut self) {
+        // SAFETY: fermé une seule fois.
+        unsafe { SetupCloseInfFile(self.0) };
+    }
 }
 
 /// Tout ce qui se sert d'un pilote.

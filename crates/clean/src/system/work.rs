@@ -58,7 +58,7 @@ fn look_for(task: Task, step: Step) -> Option<Found> {
         }
         Task::Components => {
             let (_, text) = dism("/AnalyzeComponentStore", task, step).ok()?;
-            Some(Found { task, bytes: None, exact: false, count: read_components(&text)?, lines: vec![] })
+            Some(Found { task, bytes: None, exact: false, count: read_components(&text, now())?, lines: vec![] })
         }
     }
 }
@@ -83,11 +83,15 @@ pub fn clean(tasks: &[Task], step: Step) -> Vec<Done> {
                 Task::Crashes => remove_crashes(),
                 Task::Updates => remove_updates(),
                 Task::Drivers => remove_drivers(task, step),
-                Task::Sharing => (None, (!tools::empty_sharing()).then(|| "Windows n’a pas pu vider cette réserve.".to_string())),
-                Task::Restore => (None, remove_restore_points(task, step)),
+                Task::Sharing => {
+                    let size = folder_size(&sharing());
+                    let done = tools::empty_sharing();
+                    (Some(size.saturating_sub(folder_size(&sharing()))), (!done).then(|| "Windows n’a pas pu vider cette réserve.".to_string()))
+                }
+                Task::Restore => remove_restore_points(task, step),
                 Task::Components => (None, remove_components(task, step)),
             };
-            // Quand on ne sait pas ce qui est parti, la place libre du disque le dit.
+            // L'outil des composants ne dit pas ce qu'il a enlevé : la place libre le dit.
             Done { task, bytes: bytes.unwrap_or_else(|| free().saturating_sub(before)), error }
         })
         .collect()
@@ -159,15 +163,16 @@ fn remove_drivers(task: Task, step: Step) -> Result {
     (Some(bytes), left(kept, "pilote est resté", "pilotes sont restés"))
 }
 
-fn remove_restore_points(task: Task, step: Step) -> Option<String> {
-    let (points, _) = read_restore(&tools::restore());
+fn remove_restore_points(task: Task, step: Step) -> Result {
+    let (points, before) = read_restore(&tools::restore());
     let old = points.split_last().map(|(_, old)| old).unwrap_or_default();
     let mut kept = 0;
     for (i, p) in old.iter().enumerate() {
         step(task, Some(i as f32 * 100.0 / old.len() as f32));
         kept += usize::from(!tools::remove_restore_point(p.number));
     }
-    (kept > 0).then(|| format!("{kept} points de restauration n’ont pas pu être supprimés."))
+    let (_, after) = read_restore(&tools::restore());
+    (Some(before.saturating_sub(after)), (kept > 0).then(|| format!("{kept} points de restauration n’ont pas pu être supprimés.")))
 }
 
 fn dism(what: &str, task: Task, step: Step) -> io::Result<(i32, String)> {
