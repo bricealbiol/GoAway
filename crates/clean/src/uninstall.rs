@@ -3,12 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
-use goaway_core::apps::{App, Way};
+use goaway_core::apps::{App, Steam, Way, everywhere};
 use goaway_core::caches::folder_size;
-use goaway_core::key::{inside, inside_or_same, last, path_key};
+use goaway_core::key::{inside, inside_or_same, last, parent, path_key};
 use goaway_core::list::{self, Kind as Entry, list};
 use goaway_core::machine::{Machine, UserFolder};
-use goaway_core::names::{self, Match, Names};
+use goaway_core::names::{self, Known, Match, Names};
 use serde::Serialize;
 
 /// Ce qu'il faut ouvrir pour désinstaller.
@@ -89,6 +89,7 @@ const PERSONAL: &str = "Fichiers personnels ou sauvegardes";
 const CLOSE: &str = "Nom proche : vérifiez que c’est bien cette application";
 const SHORTCUT: &str = "Raccourci";
 const FOLDER: &str = "Dossier d’installation";
+const FOLDER_OTHER_NAME: &str = "Dossier d’installation, sous un autre nom : vérifiez qu’il ne sert qu’à cette application";
 
 /// Un dossier qui contient l'un de ces noms mérite d'être regardé avant d'être jeté.
 fn precious(name: &str) -> bool {
@@ -116,16 +117,23 @@ impl Search<'_> {
     /// Ajoute un dossier, sauf s'il sert encore à autre chose.
     fn add(&mut self, path: PathBuf, sure: bool, why: &'static str) {
         let k = path_key(&path);
-        let used = self.others.iter().any(|o| o.key.as_deref().is_some_and(|ok| inside_or_same(ok, &k) || inside(&k, ok)));
-        let running = self.m.running.iter().any(|r| inside(r, &k));
-        if used || running || !disposable(self.m, &path) || self.found.iter().any(|(p, ..)| inside_or_same(&k, &path_key(p))) {
+        if self.used(&k) || !disposable(self.m, &path) || self.found.iter().any(|(p, ..)| inside_or_same(&k, &path_key(p))) {
             return;
         }
         self.found.push((path, sure, why));
     }
 
+    /// Une autre application est installée dedans, ou autour, ou un programme y tourne.
+    fn used(&self, k: &str) -> bool {
+        self.others.iter().any(|o| o.key.as_deref().is_some_and(|ok| inside_or_same(ok, k) || inside(k, ok))) || self.m.running.iter().any(|r| inside(r, k))
+    }
+
     /// Propose un dossier en mettant à part ce qui ressemble à des sauvegardes.
     fn add_split(&mut self, path: PathBuf, sure: bool, why: &'static str) {
+        // Un dossier partagé : pas même un morceau.
+        if self.used(&path_key(&path)) {
+            return;
+        }
         if !holds_precious(&path, 3) {
             return self.add(path, sure, why);
         }
@@ -188,11 +196,17 @@ fn start_menu(base: &Path) -> PathBuf {
     base.join("Microsoft").join("Windows").join("Start Menu").join("Programs")
 }
 
-/// Ce que `gone` a laissé derrière lui. `others` : les applications encore installées.
-pub fn leftovers(m: &Machine, others: &[App], gone: &App) -> Vec<Leftover> {
+/// Ce que `gone` a laissé derrière lui.
+pub fn leftovers(m: &Machine, steam: &Steam, gone: &App) -> Vec<Leftover> {
+    // Tous les disques, et même ce que GoAway ne montre pas.
+    let others: Vec<App> = everywhere(m, steam).into_iter().filter(|a| a.id != gone.id).collect();
+    let others = others.as_slice();
     let mut s = Search { m, others, names: Names::of(gone), found: vec![] };
     if let Some(dir) = gone.location.as_deref().map(PathBuf::from).filter(|d| d.is_dir()) {
-        s.add_split(dir, true, FOLDER);
+        // « C:\Program Files\Montage » ou « …\Studio Lune\Montage » : le nom confirme.
+        let k = path_key(&dir);
+        let named = s.names.matches_inside(parent(&k).map_or("", last), last(&k)).is_some();
+        s.add_split(dir, named, if named { FOLDER } else { FOLDER_OTHER_NAME });
     }
     for place in [&m.local, &m.local_low, &m.roaming, &m.program_data, &m.local.join("Programs")].into_iter().chain(&m.program_files) {
         s.data(place);
@@ -240,16 +254,9 @@ pub fn disposable(m: &Machine, path: &Path) -> bool {
     !contains_important && deep && !system && !names::shared(name) && path.symlink_metadata().is_ok_and(|d| !d.is_symlink())
 }
 
-/// Un reste déjà là avant GoAway : dossier de données sans application connue.
-pub fn orphan(m: &Machine, apps: &[App], path: &Path) -> bool {
-    let k = path_key(path);
-    let name = last(&k);
-    let places = [&m.local, &m.local_low, &m.roaming, &m.program_data, &m.local.join("Programs")].map(|p| path_key(p));
-    disposable(m, path)
-        && places.iter().any(|p| goaway_core::key::parent(&k) == Some(p))
-        && names::owner(apps, &k, name).is_none()
-        && !apps.iter().any(|a| Names::of(a).is_publisher(name))
-        && !m.running.iter().any(|r| inside(r, &k))
+/// Un reste déjà là avant GoAway : dossier de données sans programme connu.
+pub fn orphan(m: &Machine, steam: &Steam, path: &Path) -> bool {
+    disposable(m, path) && names::orphan(m, &Known::of(m, steam), path)
 }
 
 /// Le dossier d'un orphelin contient-il sans doute des sauvegardes ?

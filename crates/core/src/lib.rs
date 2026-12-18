@@ -65,7 +65,8 @@ pub fn analyse(m: &Machine, progress: &Progress, history: Option<&mut History>) 
         return None;
     }
     progress.step.store(3, Relaxed);
-    let items = accounting::account(&tree, m, &mut apps, &caches);
+    let known = names::Known::of(m, &steam);
+    let items = accounting::account(&tree, m, &mut apps, &caches, &known);
     // Sans taille connue ni mesurée, une entrée n'aide pas à faire de la place.
     apps.retain(|a| a.bytes > 0);
     apps.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));

@@ -243,7 +243,7 @@ fn find_leftovers(session: State<'_, Session>) -> Result<Vec<Leftover>, String> 
     if others.iter().any(|a| a.id == gone.id) {
         return Err("Cette application est encore installée.".into());
     }
-    let found = removal::leftovers(&machine, &others, &gone);
+    let found = removal::leftovers(&machine, &steam, &gone);
     if let Some(r) = lock(&session.removal).as_mut() {
         r.leftovers = found.clone();
     }
@@ -308,7 +308,7 @@ fn empty_bin(app: AppHandle, session: State<'_, Session>) -> Result<Removed, Str
 fn discard_folder(app: AppHandle, session: State<'_, Session>, id: String) -> Result<Removed, String> {
     let path = location(&session, "items", &id).ok_or("Cet élément n’a pas d’emplacement connu.")?;
     let (machine, steam) = current_machine(&session)?;
-    if !removal::orphan(&machine, &collect(&machine, &steam), &path) {
+    if !removal::orphan(&machine, &steam, &path) {
         return Err("Ce dossier sert peut-être encore à un programme. GoAway n’y touche pas.".into());
     }
     let bytes = goaway_core::caches::folder_size(&path);

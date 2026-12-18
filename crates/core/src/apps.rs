@@ -9,6 +9,7 @@ use serde::Serialize;
 use crate::key::{inside, inside_or_same, key, last, path_key};
 use crate::launches::{last_store_use, last_use};
 use crate::machine::{Machine, RawApp, StoreApp};
+use crate::names;
 use crate::vdf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -203,6 +204,7 @@ fn plausible(k: &str, m: &Machine) -> bool {
         && !inside(k, &path_key(&m.temp))
         && !shared.iter().any(|s| k == s || inside(s, k))
         && !blocked.contains(&last(k))
+        && !names::plugin_folder(last(k))
         && !k.contains("/package cache/")
         && !k.contains("/installshield installation information/")
         && (k.contains(":/") || k.starts_with('/'))
@@ -274,6 +276,27 @@ impl Found {
 
 /// Liste des applications présentes sur le disque analysé, sans leur taille.
 pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
+    let mut apps = gather(m, steam, false);
+    // Quelques installateurs déclarent un dossier commun comme le leur : s'il contient les
+    // applications de plusieurs autres éditeurs, il n'est à personne.
+    let inner = |a: &App| {
+        let others = apps.iter().filter(|b| b.way == Way::Windows && b.kind == Kind::Software && b.publisher.is_some() && b.publisher != a.publisher);
+        others.filter(|b| b.key.as_deref().zip(a.key.as_deref()).is_some_and(|(b, a)| inside(b, a))).count()
+    };
+    let common: Vec<bool> = apps.iter().map(|a| a.way == Way::Windows && inner(a) >= 2).collect();
+    for (a, _) in apps.iter_mut().zip(common).filter(|(_, c)| *c) {
+        (a.location, a.key) = (None, None);
+    }
+    apps
+}
+
+/// Toutes les applications du PC, sur tous les disques, même celles que l'on ne montre
+/// pas. À utiliser pour savoir si un dossier sert encore.
+pub fn everywhere(m: &Machine, steam: &Steam) -> Vec<App> {
+    gather(m, steam, true)
+}
+
+fn gather(m: &Machine, steam: &Steam, everything: bool) -> Vec<App> {
     let root = path_key(&m.root);
     // Une appli dont on ignore le dossier est presque toujours sur le disque de Windows :
     // ailleurs, l'afficher ferait croire qu'elle y prend de la place.
@@ -283,8 +306,8 @@ pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
     let mut push = |f: Found| {
         let k = f.dir.as_deref().map(key);
         match &k {
-            Some(k) if !inside(k, &root) || !places.insert(k.clone()) => return,
-            None if !system => return,
+            Some(k) if !everything && (!inside(k, &root) || !places.insert(k.clone())) => return,
+            None if !everything && !system => return,
             _ => {}
         }
         // Lancé en ce moment, sinon la date la plus récente entre Steam et Windows.
@@ -329,7 +352,7 @@ pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
         push(Found::new(format!("epic:{id}"), &name, Kind::Game, Way::Epic, Some(dir)));
     }
     let xbox = m.root.join("XboxGames");
-    for s in m.store.iter().filter(|s| !part_of_windows(&s.id) && !inside(&key(&s.path), &path_key(&m.windows))) {
+    for s in m.store.iter().filter(|s| everything || !part_of_windows(&s.id) && !inside(&key(&s.path), &path_key(&m.windows))) {
         // « XboxGames\Jeu\Content » : le dossier du jeu est au-dessus.
         let game = inside(&key(&s.path), &path_key(&xbox));
         let depth = path_key(&xbox).split('/').count() + 1;
@@ -340,7 +363,7 @@ pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
         push(Found { publisher: s.publisher.clone(), store: Some(s.clone()), ..Found::new(format!("store:{}", s.family.to_lowercase()), name, kind, Way::Store, Some(dir)) });
     }
     for raw in &m.apps {
-        if raw.hidden || raw.name.trim().is_empty() || is_runtime(&raw.name) {
+        if raw.name.trim().is_empty() || !everything && (raw.hidden || is_runtime(&raw.name)) {
             continue;
         }
         if let Some(id) = raw.id.strip_prefix("Steam App ").and_then(|i| i.parse::<u32>().ok())

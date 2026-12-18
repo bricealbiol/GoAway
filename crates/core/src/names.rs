@@ -3,8 +3,12 @@
 //! Une erreur ici ferait proposer la suppression des données d'un autre programme. On
 //! préfère donc rater un reste que se tromper de dossier.
 
-use crate::apps::App;
-use crate::key::{inside, inside_or_same, last};
+use std::path::Path;
+
+use crate::apps::{self, App, Steam};
+use crate::key::{inside, inside_or_same, last, path_key};
+use crate::list::{Kind, list};
+use crate::machine::{Machine, UserFolder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Match {
@@ -80,6 +84,40 @@ const SHARED: &[&str] = &[
     "windowspowershell",
 ];
 
+/// Dossiers où tous les éditeurs rangent leurs modules audio. Un installateur les déclare
+/// parfois comme le sien.
+const PLUGINS: &[&str] = &["vst", "vst2", "vst3", "vstplugins", "vst2plugins", "vst3plugins", "clap", "aax", "plugins", "components", "presets", "audio"];
+
+/// Outils et moteurs dont les données servent à plusieurs programmes.
+const TOOLS: &[&str] = &[
+    "battleye",
+    "crashreportclient",
+    "easyanticheat",
+    "electron",
+    "gradle",
+    "inteltools",
+    "maven",
+    "node",
+    "nodegyp",
+    "npm",
+    "npmcache",
+    "nuget",
+    "openvr",
+    "pip",
+    "pnpm",
+    "pnpmcache",
+    "pnpmstore",
+    "squirreltemp",
+    "unity",
+    "unrealengine",
+    "uv",
+    "yarn",
+];
+
+/// Noms trop courants pour désigner une application.
+const GENERIC: &[&str] =
+    &["app", "application", "bin", "client", "common", "current", "game", "install", "installer", "launcher", "log", "program", "shared", "tools", "user", "userdata", "users"];
+
 /// Lettres et chiffres seulement, en minuscules.
 pub fn plain(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
@@ -87,7 +125,17 @@ pub fn plain(s: &str) -> String {
 
 pub fn shared(folder: &str) -> bool {
     let f = plain(folder);
-    f.is_empty() || SHARED.contains(&f.as_str())
+    f.is_empty() || [SHARED, PLUGINS, TOOLS].iter().any(|l| l.contains(&f.as_str()))
+}
+
+/// « VST3 », « Plug-Ins »… : le dossier de personne en particulier.
+pub fn plugin_folder(folder: &str) -> bool {
+    PLUGINS.contains(&plain(folder).as_str())
+}
+
+/// Peut-on reconnaître une application à ce nom ?
+fn telling(name: &str) -> bool {
+    !shared(name) && !GENERIC.contains(&plain(name).as_str())
 }
 
 /// « Montage 2.1 (x64) » devient « Montage ».
@@ -135,11 +183,15 @@ impl Names {
         {
             exact.push(plain(name));
         }
-        // « C:\…\common\Rallye » : le nom du dossier d'installation compte aussi.
-        if let Some(dir) = app.key.as_deref().map(last) {
-            exact.push(plain(dir));
+        // Le nom du dossier d'installation compte aussi, s'il ressemble à celui de
+        // l'application. Steam donne un dossier à chaque jeu, même sous un autre nom.
+        if let Some(dir) = app.key.as_deref().map(|k| plain(last(k))) {
+            let name = plain(&short);
+            if app.steam_id.is_some() || dir.chars().count() >= 4 && (name.contains(&dir) || dir.contains(&name)) {
+                exact.push(dir);
+            }
         }
-        exact.retain(|n| n.chars().count() >= 3 && !SHARED.contains(&n.as_str()));
+        exact.retain(|n| n.chars().count() >= 3 && telling(n));
         exact.sort();
         exact.dedup();
         Names { exact, publisher }
@@ -147,7 +199,7 @@ impl Names {
 
     pub fn matches(&self, folder: &str) -> Option<Match> {
         let f = plain(folder);
-        if shared(folder) {
+        if !telling(folder) {
             return None;
         }
         if self.exact.contains(&f) {
@@ -158,7 +210,10 @@ impl Names {
             return None;
         }
         let close = |a: &str, b: &str| b.chars().count() >= 5 && a.starts_with(b);
-        self.exact.iter().any(|n| close(n, &f) || close(&f, n)).then_some(Match::Close)
+        // « app.auteur.montage » : l'identifiant que certains programmes donnent à leurs données.
+        let parts: Vec<String> = folder.split('.').map(plain).collect();
+        let identifier = parts.len() >= 3 && parts.iter().any(|p| self.exact.contains(p));
+        (identifier || self.exact.iter().any(|n| close(n, &f) || close(&f, n))).then_some(Match::Close)
     }
 
     /// « Éditeur\Appli » : dans le dossier de l'éditeur, « Éditeur Appli » s'écrit souvent « Appli ».
@@ -180,6 +235,117 @@ pub fn owner<'a>(apps: &'a [App], folder_key: &str, name: &str) -> Option<&'a Ap
     let named = apps.iter().filter_map(|a| Some((Names::of(a).matches(name)?, a)));
     // Le plus long nom gagne : « Studio Pro » avant « Studio ».
     named.max_by_key(|(m, a)| (*m, std::cmp::Reverse(a.name.len()))).map(|(_, a)| a)
+}
+
+/// Découpe un nom en mots : « FortniteGame », « EA SPORTS FC 25 ».
+fn words(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![String::new()];
+    let mut before = ' ';
+    for c in s.chars() {
+        if !c.is_alphanumeric() || before.is_lowercase() && c.is_uppercase() {
+            out.push(String::new());
+        }
+        if c.is_alphanumeric() {
+            out.last_mut().expect("jamais vide").extend(c.to_lowercase());
+        }
+        before = c;
+    }
+    out.retain(|w| !w.is_empty());
+    out
+}
+
+/// Tout ce qui prouve qu'un programme est encore là : applications de tous les disques,
+/// même celles que Windows cache, raccourcis du menu Démarrer, dossiers de Program Files
+/// et modules audio.
+///
+/// Sert à dire « ce dossier n'est à personne ». On y voit donc des ressemblances
+/// partout : se tromper dans ce sens ne fait que cacher un bouton.
+pub struct Known(Vec<(String, Vec<String>)>);
+
+impl Known {
+    pub fn of(m: &Machine, steam: &Steam) -> Known {
+        let all = apps::everywhere(m, steam);
+        let mut names: Vec<String> = all.iter().map(|a| without_version(&a.name)).collect();
+        names.extend(all.iter().filter_map(|a| a.publisher.clone()));
+        names.extend(all.iter().filter_map(|a| a.key.as_deref().map(last).map(str::to_string)));
+        names.extend(m.store.iter().map(|s| s.id.clone()));
+        // Les programmes ouverts, même sans installation.
+        names.extend(m.running.iter().map(|r| last(r).trim_end_matches(".exe").to_string()));
+        let menu = |base: &Path| base.join("Microsoft").join("Windows").join("Start Menu").join("Programs");
+        let desktops = m.folders.iter().filter(|(k, _)| *k == UserFolder::Desktop).map(|(_, p)| p.clone());
+        for place in [menu(&m.roaming), menu(&m.program_data), m.users.join("Public").join("Desktop")].into_iter().chain(desktops) {
+            names.extend(titles(&place, 2));
+        }
+        for p in &m.program_files {
+            names.extend(titles(p, 1));
+            names.extend(titles(&p.join("Common Files"), 1));
+            names.extend(titles(&p.join("Common Files").join("VST3"), 1));
+        }
+        names.extend(titles(&m.local.join("Programs"), 1));
+        Known::from_names(names)
+    }
+
+    pub fn from_names(names: impl IntoIterator<Item = String>) -> Known {
+        let mut all: Vec<_> = names.into_iter().filter(|n| telling(n)).map(|n| (plain(&n), words(&n))).collect();
+        all.sort();
+        all.dedup();
+        Known(all)
+    }
+
+    /// Un programme présent ressemble-t-il, même de loin, au nom de ce dossier ?
+    pub fn uses(&self, folder: &str) -> bool {
+        const COMMON: &[&str] = &["the", "my", "new", "le", "la", "les", "un", "une", "pro", "app", "game", "games", "microsoft", "windows"];
+        let (f, parts) = (plain(folder), words(folder));
+        let long = |s: &str, n: usize| s.chars().count() >= n;
+        // « app.skuza.vodka », « com.epicgames.eglv2 »
+        let domain: Vec<String> = if folder.split('.').count() >= 3 {
+            folder.split('.').map(plain).filter(|s| long(s, 3) && !["com", "org", "net", "app", "dev"].contains(&s.as_str())).collect()
+        } else {
+            vec![]
+        };
+        self.0.iter().any(|(name, named)| {
+            let first = parts.first().zip(named.first()).is_some_and(|(a, b)| a == b && long(a, 2) && !COMMON.contains(&a.as_str()));
+            let start = (1..=named.len()).any(|n| named[..n].concat() == f);
+            let word = long(&f, 3) && named.contains(&f);
+            let close = long(&f, 5) && name.starts_with(&f) || long(name, 5) && f.starts_with(name.as_str());
+            first
+                || start
+                || word
+                || close
+                || domain.iter().any(|d| d == name || named.contains(d) || long(name, 5) && (d.starts_with(name.as_str()) || name.starts_with(d.as_str())))
+        })
+    }
+}
+
+/// Noms des dossiers et des raccourcis d'un dossier, sans leur extension.
+fn titles(place: &Path, depth: u8) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in list(place).unwrap_or_default() {
+        let name = e.name.to_string_lossy().into_owned();
+        if e.kind == Kind::Dir && depth > 1 {
+            out.extend(titles(&place.join(&e.name), depth - 1));
+        }
+        out.push(match name.rsplit_once('.') {
+            Some((stem, ext)) if ["lnk", "url", "vst3", "exe", "ini"].contains(&ext.to_lowercase().as_str()) => stem.to_string(),
+            _ => name,
+        });
+    }
+    out
+}
+
+/// Sans trace d'activité pendant ce temps, un dossier ne sert sans doute plus.
+const QUIET_DAYS: i64 = 30;
+
+/// Dossier de données dont aucun programme présent n'est propriétaire, et qui n'a pas
+/// bougé depuis un mois : sans doute un reste.
+pub fn orphan(m: &Machine, known: &Known, path: &Path) -> bool {
+    let k = path_key(path);
+    let places = [&m.local, &m.local_low, &m.roaming, &m.program_data, &m.local.join("Programs")].map(|p| path_key(p));
+    crate::key::parent(&k).is_some_and(|p| places.iter().any(|d| d == p))
+        && !shared(last(&k))
+        && !m.running.iter().any(|r| inside(r, &k))
+        && !path.file_name().is_some_and(|n| known.uses(&n.to_string_lossy()))
+        && crate::caches::aged(path, m.now - QUIET_DAYS * 86_400).recent == 0
 }
 
 #[cfg(test)]
@@ -247,6 +413,42 @@ mod tests {
         let n = Names::of(&app("Studio Lune Montage", Some("Studio Lune SAS"), None));
         assert_eq!(n.matches_inside("Studio Lune", "Montage"), Some(Match::Exact));
         assert_eq!(n.matches_inside("Studio Lune", "Son"), None);
+    }
+
+    #[test]
+    fn ni_les_dossiers_de_modules_ni_les_noms_passe_partout() {
+        // L'installateur d'un module audio déclare le dossier commun comme le sien.
+        let n = Names::of(&app("Reverbe version 1.1", Some("Studio Son"), Some("c:/program files/common files/vst3")));
+        assert_eq!(n.matches("VST3"), None);
+        assert_eq!(n.matches("Reverbe"), Some(Match::Exact));
+        let n = Names::of(&app("Dessin", None, Some("c:/program files/dessin/app")));
+        assert_eq!(n.matches("app"), None);
+        // Un dossier au nom sans rapport n'est pas un second nom.
+        assert_eq!(Names::of(&app("Peinture", None, Some("c:/program files/outils"))).matches("Outils"), None);
+        for common in ["VST3", "VstPlugins", "Plug-Ins", "CLAP", "EasyAntiCheat", "npm-cache"] {
+            assert!(shared(common), "{common}");
+        }
+    }
+
+    #[test]
+    fn identifiant_d_application() {
+        let n = Names::of(&app("Montage", None, None));
+        assert_eq!(n.matches("app.auteur.montage"), Some(Match::Close));
+        assert_eq!(n.matches("com.montage.studio"), Some(Match::Close));
+        assert_eq!(n.matches("app.auteur.peinture"), None);
+        assert_eq!(n.matches("montage.bak"), Some(Match::Close));
+    }
+
+    #[test]
+    fn un_programme_present_se_reconnait_de_loin() {
+        let known = |names: &[&str]| Known::from_names(names.iter().map(|n| n.to_string()));
+        let k = known(&["Montage", "Grand Tournoi 25", "Studio Lune", "ZX Sports", "Lanceur Nord", "Le Village"]);
+        for used in ["app.auteur.montage", "MontageGame", "com.studiolune.xyz", "ZX", "Studio Lune SAS", "nord", "Lanceur-updater", "grandtournoi"] {
+            assert!(k.uses(used), "{used}");
+        }
+        for free in ["Vieux Jeu", "le-phare", "app.auteur.peinture", "Citadelle"] {
+            assert!(!k.uses(free), "{free}");
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ const DAY: i64 = 86_400;
 /// Les analyses plus anciennes ne servent plus : le fichier reste petit.
 const KEEP_DAYS: i64 = 400;
 /// À augmenter quand la répartition du disque change de découpage.
-const LAYOUT: i64 = 2;
+const LAYOUT: i64 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

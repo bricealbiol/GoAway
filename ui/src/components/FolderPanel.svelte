@@ -30,7 +30,10 @@
 {#if app}
   <p>Ce dossier appartient sans doute à {app.name}. Désinstaller l’application permet de le supprimer aussi.</p>
 {:else if item.orphan}
-  <p>Aucune application installée ne porte ce nom. C’est peut-être ce qu’a laissé un programme désinstallé.</p>
+  <p>GoAway n’a trouvé aucun programme qui s’en sert, et rien n’y a changé depuis un mois. C’est sans doute ce qu’a laissé une application désinstallée.</p>
+  <p class="muted">Regardez dedans avant : un jeu peut y avoir laissé vos sauvegardes.</p>
+{:else if item.id.startsWith("sous:")}
+  <p class="muted">GoAway ne peut pas dire à coup sûr qui se sert de ce dossier. Il le compte, mais n’y touche pas.</p>
 {/if}
 {#if item.location}
   <h2 class="place">Emplacement</h2>

@@ -1156,7 +1156,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "goaway"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "goaway-clean",
  "goaway-core",
@@ -1170,7 +1170,7 @@ dependencies = [
 
 [[package]]
 name = "goaway-clean"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "goaway-core",
  "rayon",
@@ -1184,7 +1184,7 @@ dependencies = [
 
 [[package]]
 name = "goaway-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "rayon",
  "rusqlite",

@@ -7,9 +7,9 @@ use serde::Serialize;
 
 use crate::apps::{App, Kind, SizeFrom};
 use crate::caches::{Cache, folder_size};
-use crate::key::{inside, inside_or_same, last, parent, path_key};
+use crate::key::{inside, inside_or_same, last, path_key};
 use crate::machine::{Machine, UserFolder};
-use crate::names::{self, Names};
+use crate::names::{self, Known};
 use crate::scan::{Dir, Tree};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -200,23 +200,19 @@ pub fn cache_item(c: &Cache) -> Item {
 
 /// Un dossier de données dont aucune application installée n'est propriétaire peut être
 /// jeté. Seulement dans les dossiers faits pour cela, et jamais un dossier partagé.
-fn find_owners(items: &mut BTreeMap<String, Item>, m: &Machine, apps: &[App]) {
-    let data = [&m.local, &m.local_low, &m.roaming, &m.program_data, &m.local.join("Programs")].map(|p| path_key(p));
+fn find_owners(items: &mut BTreeMap<String, Item>, m: &Machine, apps: &[App], known: &Known) {
     for (id, item) in items.iter_mut() {
         let Some(key) = id.strip_prefix("sous:") else { continue };
         let Some(name) = item.location.as_deref().map(|l| l.rsplit(['\\', '/']).next().unwrap_or(l).to_string()) else { continue };
         // Les données d'une appli du Store portent son nom exact.
         let store = apps.iter().find(|a| a.store.as_ref().is_some_and(|s| s.family.eq_ignore_ascii_case(&name)));
         item.app = store.or_else(|| names::owner(apps, key, &name)).map(|a| a.id.clone());
-        let place = parent(key).is_some_and(|p| data.iter().any(|d| d == p));
-        let publisher = apps.iter().any(|a| Names::of(a).is_publisher(&name));
-        let busy = m.running.iter().any(|r| inside(r, key));
-        item.orphan = place && item.app.is_none() && !publisher && !busy && !names::shared(&name);
+        item.orphan = item.app.is_none() && item.location.as_deref().is_some_and(|l| names::orphan(m, known, Path::new(l)));
     }
 }
 
 /// Remplit la taille des applications et renvoie la répartition du disque.
-pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache]) -> Vec<Item> {
+pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache], known: &Known) -> Vec<Item> {
     let claims: Vec<Claim> = claims(tree, m, apps).into_iter().filter(|c| tree.get(&c.key).is_some()).collect();
     let totals: Vec<u64> = claims.iter().map(|c| tree.size(&c.key).unwrap_or(0)).collect();
     // Steam contient ses jeux : on retire à chaque dossier ce que d'autres réclament dedans.
@@ -279,7 +275,7 @@ pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache]) -> 
 
     items.extend(caches.iter().filter(|c| c.removable > 0).map(cache_item).map(|i| (i.id.clone(), i)));
 
-    find_owners(&mut items, m, apps);
+    find_owners(&mut items, m, apps, known);
 
     // Windows est ce qui reste. Mesurer C:\Windows le compterait en double, car
     // beaucoup de ses fichiers ont plusieurs noms pour un seul contenu. Ce reste

@@ -2,6 +2,12 @@
 
 Chaque titre est un numéro de version. GitHub publie une version dès que son numéro change dans `Cargo.toml`.
 
+## 0.4.2
+
+- Désinstaller un module audio ne propose plus de jeter le dossier commun des modules (VST3, VST2, CLAP, AAX…).
+- Un dossier n'est présenté comme un reste que si aucun programme ne s'en sert : GoAway regarde maintenant les autres disques, le menu Démarrer, les programmes ouverts, et si le dossier a changé depuis un mois.
+- Le dossier d'installation n'est plus coché d'office quand son nom ne ressemble pas à celui de l'application.
+
 ## 0.4.1
 
 - Le numéro de version est affiché à côté du nom.
