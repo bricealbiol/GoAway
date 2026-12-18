@@ -14,11 +14,14 @@ pub mod bin;
 #[cfg(windows)]
 pub mod launch;
 #[cfg(windows)]
+mod protected;
+#[cfg(windows)]
 mod registry;
 mod remove;
 #[cfg(windows)]
 mod shell;
 pub mod system;
+pub mod traces;
 pub mod uninstall;
 
 use std::ffi::OsStr;

@@ -272,6 +272,29 @@ fn own_name<'a>(name: &'a str, m: &Machine) -> &'a str {
     name.strip_suffix(&*account).and_then(|n| n.strip_suffix(" for ")).unwrap_or(name)
 }
 
+impl App {
+    /// Application déjà désinstallée : juste de quoi reconnaître ce qu'elle a laissé.
+    pub fn gone(name: &str, publisher: Option<&str>, location: Option<&str>, kind: Kind) -> App {
+        App {
+            id: String::new(),
+            name: name.into(),
+            kind,
+            publisher: publisher.map(str::to_string),
+            location: location.map(str::to_string),
+            key: location.map(key).filter(|k| !k.is_empty()),
+            bytes: 0,
+            data: 0,
+            size_from: SizeFrom::Unknown,
+            last_used: None,
+            use_from: UseFrom::Unknown,
+            steam_id: None,
+            way: Way::None,
+            uninstall: None,
+            store: None,
+        }
+    }
+}
+
 /// Ce que l'on sait d'une application au moment où on la trouve.
 struct Found {
     id: String,

@@ -39,13 +39,15 @@ export interface Leftover {
   path: string;
   bytes: number;
   sure: boolean;
+  /** Windows demandera l'autorisation pour l'enlever. */
+  admin: boolean;
   why: string;
 }
 
 export interface Removed {
   report: Report;
   freed: number;
-  binned: { bytes: number; count: number; failed: string[] };
+  binned: { bytes: number; count: number; failed: string[]; note: string | null };
 }
 
 export interface Line {

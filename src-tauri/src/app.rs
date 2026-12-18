@@ -269,7 +269,11 @@ fn finish(app: &AppHandle, session: &Session, gone: Option<&App>, chosen: &[Left
     let _work = Running::start(app, session)?;
     let (machine, steam) = current_machine(session)?;
     let backup = data_dir(app).ok_or("Dossier de GoAway introuvable.")?.join("registre").join(machine.now.to_string());
-    let binned = removal::discard(&machine, chosen, &backup, window(app));
+    let (protected, own): (Vec<Leftover>, Vec<Leftover>) = chosen.iter().cloned().partition(|l| l.admin);
+    let mut binned = removal::discard(&machine, &own, &backup, window(app));
+    if let (Some(gone), false) = (gone, protected.is_empty()) {
+        goaway_clean::admin::discard(gone, &protected, &backup, window(app), &mut binned);
+    }
     let touched: Vec<PathBuf> = chosen
         .iter()
         .filter_map(|l| if let removal::Target::Path(p) = &l.target { Some(p.clone()) } else { None })
@@ -323,8 +327,10 @@ fn ask_admin(app: &AppHandle, session: &Session, what: &Ask) -> Result<Reply, St
         Some(a) => a,
         None => Admin::start(window(app))?,
     };
-    let reply = admin.ask(what, |task, percent| {
-        let _ = app.emit("windows", WindowsStep { task, percent });
+    let reply = admin.ask(what, |early| {
+        if let Reply::Step { task, percent } = early {
+            let _ = app.emit("windows", WindowsStep { task, percent });
+        }
     })?;
     // Après un nettoyage, il n'a plus rien à faire : il s'arrête et rend ses droits.
     if *what == Ask::Look {
@@ -373,7 +379,7 @@ fn discard_folder(app: AppHandle, session: State<'_, Session>, id: String) -> Re
         return Err("Ce dossier sert peut-être encore à un programme. GoAway n’y touche pas.".into());
     }
     let bytes = goaway_core::caches::folder_size(&path);
-    let one = Leftover { id: 0, path: path.to_string_lossy().into_owned(), bytes, sure: false, why: "", target: removal::Target::Path(path) };
+    let one = Leftover { id: 0, path: path.to_string_lossy().into_owned(), bytes, sure: false, admin: false, why: "", target: removal::Target::Path(path) };
     finish(&app, &session, None, &[one], machine.free)
 }
 

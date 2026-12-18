@@ -9,7 +9,10 @@ use std::hash::{BuildHasher, RandomState};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::time::{Duration, Instant};
+
+use goaway_core::apps::App;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
@@ -21,11 +24,13 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::launch::{self, Process};
-use crate::system::{self, Ask, Reply, Task};
+use crate::system::{self, Ask, Gone, Reply, Task};
+use crate::uninstall::{Binned, Leftover, Target};
+use crate::{protected, registry};
 
 /// Premier argument du second GoAway ; le nom du canal suit.
 pub const ARGUMENT: &str = "--nettoyer-windows";
-const SILENT: &str = "Le nettoyage de Windows s’est arrêté. Relancez la recherche.";
+const SILENT: &str = "Le GoAway administrateur s’est arrêté. Recommencez.";
 
 /// Le GoAway administrateur, vu de la fenêtre.
 pub struct Admin {
@@ -65,14 +70,46 @@ impl Admin {
         Ok(Admin { pipe: BufReader::new(pipe), _process: process })
     }
 
-    /// Pose une question et attend la réponse finale. `step` reçoit les étapes.
-    pub fn ask(&mut self, what: &Ask, mut step: impl FnMut(Task, Option<f32>)) -> Result<Reply, String> {
+    /// Pose une question et attend la réponse finale. `seen` reçoit ce qui vient avant :
+    /// étapes, et copies de secours.
+    pub fn ask(&mut self, what: &Ask, mut seen: impl FnMut(Reply)) -> Result<Reply, String> {
         send(self.pipe.get_mut(), what).ok_or(SILENT)?;
         loop {
             match receive(&mut self.pipe).ok_or(SILENT)? {
-                Reply::Step { task, percent } => step(task, percent),
-                last => return Ok(last),
+                last @ (Reply::Found(_) | Reply::Done(_) | Reply::Removed(_)) => return Ok(last),
+                early => seen(early),
             }
+        }
+    }
+}
+
+/// Enlève les restes choisis qui demandent une autorisation, et complète le bilan `out`.
+/// Chacun est d'abord copié dans `backup` ; sans copie, il reste.
+pub fn discard(gone: &App, chosen: &[Leftover], backup: &Path, window: isize, out: &mut Binned) {
+    let ready: Vec<Target> = chosen.iter().map(|l| l.target.clone()).filter(|t| registry::save_machine(t, backup)).collect();
+    let keep = |early: Reply| {
+        if let Reply::Keep(path, text) = early {
+            let name: String = path.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+            // L'écriture d'origine, pour que `schtasks /create /xml` puisse la relire.
+            let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let _ = std::fs::create_dir_all(backup).and_then(|()| std::fs::write(backup.join(format!("tâche{name}.xml")), bytes));
+        }
+    };
+    let asked = if ready.is_empty() { Ok(Reply::Removed(vec![])) } else { Admin::start(window).and_then(|mut a| a.ask(&Ask::Remove(Gone::of(gone), ready), keep)) };
+    let removed = match asked {
+        Ok(Reply::Removed(r)) => r,
+        Ok(_) => vec![],
+        Err(e) => {
+            out.note = Some(e);
+            vec![]
+        }
+    };
+    for l in chosen {
+        if removed.contains(&l.target) {
+            out.bytes += l.bytes;
+            out.count += 1;
+        } else {
+            out.failed.push(l.path.clone());
         }
     }
 }
@@ -136,7 +173,7 @@ pub fn serve(name: &str) {
     }
     // L'autre bout ne doit pas pouvoir agir avec nos droits : il peut seulement nous identifier.
     let Ok(pipe) = OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION).open(path(name)) else { return };
-    let Ok(mut out) = pipe.try_clone() else { return };
+    let (Ok(mut out), Ok(mut keep)) = (pipe.try_clone(), pipe.try_clone()) else { return };
     let mut pipe = BufReader::new(pipe);
     while let Some(ask) = receive::<Ask>(&mut pipe) {
         let mut said = None;
@@ -149,6 +186,9 @@ pub fn serve(name: &str) {
             }
         };
         let last = match ask {
+            Ask::Remove(gone, wanted) => Reply::Removed(protected::remove(&gone, &wanted, &mut |path, text| {
+                let _ = send(&mut keep, &Reply::Keep(path, text));
+            })),
             Ask::Look => Reply::Found(system::look(&mut step)),
             Ask::Clean(tasks) => Reply::Done(system::clean(&tasks, &mut step)),
         };

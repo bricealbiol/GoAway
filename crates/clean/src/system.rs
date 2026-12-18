@@ -13,13 +13,16 @@
 #[cfg(windows)]
 mod drivers;
 #[cfg(windows)]
-mod tools;
+pub(crate) mod tools;
 #[cfg(windows)]
 mod work;
 #[cfg(windows)]
 pub use work::{clean, look};
 
+use goaway_core::apps::{App, Kind};
 use serde::{Deserialize, Serialize};
+
+use crate::uninstall::Target;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,15 +90,45 @@ pub struct Done {
 pub enum Ask {
     Look,
     Clean(Vec<Task>),
+    /// Restes choisis d'une application désinstallée.
+    Remove(Gone, Vec<Target>),
+}
+
+/// Application qui vient d'être désinstallée.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Gone {
+    pub name: String,
+    pub publisher: Option<String>,
+    pub location: Option<String>,
+    pub game: bool,
+}
+
+impl Gone {
+    pub fn of(app: &App) -> Gone {
+        Gone { name: app.name.clone(), publisher: app.publisher.clone(), location: app.location.clone(), game: app.kind == Kind::Game }
+    }
+
+    /// De quoi refaire la recherche. Sans identifiant : si l'application est encore
+    /// installée, elle protège donc ses propres dossiers.
+    pub fn app(&self) -> App {
+        App::gone(&self.name, self.publisher.as_deref(), self.location.as_deref(), if self.game { Kind::Game } else { Kind::Software })
+    }
 }
 
 /// Ce qu'il répond : des étapes, puis une réponse finale.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Reply {
-    Step { task: Task, percent: Option<f32> },
+    Step {
+        task: Task,
+        percent: Option<f32>,
+    },
+    /// Copie d'une tâche planifiée, envoyée avant de l'enlever : chemin, contenu.
+    Keep(String, String),
     Found(Vec<Found>),
     Done(Vec<Done>),
+    /// Ce qui est vraiment parti.
+    Removed(Vec<Target>),
 }
 
 /// Combien de paquets de composants Windows conseille-t-il d'enlever ? D'après ce que DISM
@@ -297,6 +330,9 @@ mod tests {
         let read = |s: &str| serde_json::from_str::<Ask>(s).ok();
         assert_eq!(read(r#""look""#), Some(Ask::Look));
         assert_eq!(read(r#"{"clean":["drivers","restore"]}"#), Some(Ask::Clean(vec![Task::Drivers, Task::Restore])));
+        let gone = Gone { name: "Jeu".into(), publisher: None, location: None, game: true };
+        let ask = Ask::Remove(gone, vec![Target::Service("jeu".into()), Target::MachineValue("a".into(), "b".into())]);
+        assert_eq!(read(&serde_json::to_string(&ask).unwrap()), Some(ask));
         for bad in [r#"{"clean":["C:\\Windows"]}"#, r#"{"run":"cmd.exe"}"#, r#"{"clean":"drivers"}"#, ""] {
             assert_eq!(read(bad), None, "{bad}");
         }

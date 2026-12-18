@@ -3,7 +3,7 @@
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{GetProcessId, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::uninstall::Launch;
 
@@ -70,10 +70,10 @@ fn execute(what: &Launch, window: isize) -> Result<Option<Process>, String> {
 /// Lance ce programme, sans fenêtre, avec les droits administrateur. Windows demande
 /// l'autorisation à la personne.
 pub fn as_admin(program: &std::path::Path, args: &str, window: isize) -> Result<Process, String> {
-    const CLOSED: &str = "Le nettoyage de Windows n’a pas pu démarrer.";
+    const CLOSED: &str = "Le GoAway administrateur n’a pas pu démarrer.";
     let program = program.to_string_lossy().into_owned();
     let done = crate::shell::with_shell(|| shell_execute(&program, args, Some("runas"), window)).ok_or(CLOSED)?;
-    done.map_err(|cancelled| if cancelled { "Sans votre autorisation, GoAway ne peut pas regarder dans Windows." } else { CLOSED }.to_string())?.ok_or(CLOSED.into())
+    done.map_err(|cancelled| if cancelled { "Sans votre autorisation, GoAway ne touche pas à Windows." } else { CLOSED }.to_string())?.ok_or(CLOSED.into())
 }
 
 /// En cas d'échec, dit si c'est la personne qui a refusé.
@@ -89,7 +89,9 @@ fn shell_execute(file: &str, args: &str, verb: Option<&str>, window: isize) -> R
         info.lpFile = file.as_ptr();
         info.lpParameters = args.as_ptr();
         info.lpVerb = verb.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
-        info.nShow = if verb.is_some() { SW_HIDE } else { SW_SHOWNORMAL };
+        // Le second GoAway n'a pas de fenêtre. Mais si Windows doit poser une question en son
+        // nom, elle doit se voir.
+        info.nShow = SW_SHOWNORMAL;
         if ShellExecuteExW(&mut info) == 0 {
             return Err(GetLastError() == ERROR_CANCELLED);
         }
