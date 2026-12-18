@@ -237,7 +237,7 @@ pub fn owner<'a>(apps: &'a [App], folder_key: &str, name: &str) -> Option<&'a Ap
     named.max_by_key(|(m, a)| (*m, std::cmp::Reverse(a.name.len()))).map(|(_, a)| a)
 }
 
-/// Découpe un nom en mots : « FortniteGame », « EA SPORTS FC 25 ».
+/// Découpe un nom en mots : « CitadelleGame », « Grand Tournoi 25 ».
 fn words(s: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![String::new()];
     let mut before = ' ';
@@ -297,7 +297,7 @@ impl Known {
         const COMMON: &[&str] = &["the", "my", "new", "le", "la", "les", "un", "une", "pro", "app", "game", "games", "microsoft", "windows"];
         let (f, parts) = (plain(folder), words(folder));
         let long = |s: &str, n: usize| s.chars().count() >= n;
-        // « app.skuza.vodka », « com.epicgames.eglv2 »
+        // « app.auteur.montage »
         let domain: Vec<String> = if folder.split('.').count() >= 3 {
             folder.split('.').map(plain).filter(|s| long(s, 3) && !["com", "org", "net", "app", "dev"].contains(&s.as_str())).collect()
         } else {
