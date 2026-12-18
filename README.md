@@ -31,9 +31,22 @@ La suppression est **définitive**, sans passer par la corbeille. Elle concerne 
 | Navigateurs, Discord, Slack, VS Code | images et pages en réserve, si le programme est fermé |
 | Rapports de plantage | tous |
 
-Un fichier ouvert par un programme reste en place, et un lien n'est jamais suivi. Les vieux téléchargements, Windows.old et Windows Update sont montrés, jamais supprimés. La corbeille n'est vidée que si on le demande, et seulement celle du disque analysé.
+Un fichier ouvert par un programme reste en place, et un lien n'est jamais suivi. Les vieux téléchargements et Windows.old sont montrés, jamais supprimés. La corbeille n'est vidée que si on le demande, et seulement celle du disque analysé.
 
 Tout le code qui supprime est dans `crates/clean`.
+
+### Windows lui-même
+
+« Chercher dans Windows » demande l'autorisation, puis lance un second GoAway sans fenêtre, seul à avoir les droits administrateur. Il ne comprend que six noms de tâches, jamais un chemin ni une commande, et s'arrête à la fin du nettoyage.
+
+| Tâche | Ce qui part | Ce qui reste toujours |
+| --- | --- | --- |
+| Plantages | Copies de mémoire de plus d'un jour | Les plus récentes |
+| Mises à jour | Téléchargements de plus de 14 jours | Les plus récents |
+| Réserve partagée | Par la commande prévue par Windows | |
+| Pilotes | Remplacés par un plus récent du même nom | Tout pilote utilisé, le stockage, les imprimantes |
+| Points de restauration | Décochés au départ | Le plus récent |
+| Composants | Par l'outil DISM, si Windows le conseille | Les mises à jour en place restent désinstallables |
 
 ## Comment se passe une désinstallation
 
@@ -48,7 +61,7 @@ Pas encore cherchés : les services, les tâches planifiées et le registre comm
 
 - Les dossiers protégés (points de restauration, autres comptes) sont comptés dans « Windows ».
 - L'analyse rapide, qui lit directement l'index du disque et demande les droits administrateur.
-- Le nettoyage de Windows Update et les restes communs à tout le PC, qui demandent les droits administrateur.
+- Les restes d'applications communs à tout le PC, qui demandent les droits administrateur.
 
 ## Publier une version
 

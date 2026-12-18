@@ -2,6 +2,12 @@
 
 Chaque titre est un numéro de version. GitHub publie une version dès que son numéro change dans `Cargo.toml`.
 
+## 0.6.0
+
+- Nettoyage de Windows : anciens pilotes, copies de mémoire des plantages, vieilles mises à jour, réserve de mises à jour, composants remplacés et anciens points de restauration.
+- Windows demande l'autorisation avant la recherche. Rien ne part sans confirmation, et GoAway rend ses droits administrateur à la fin.
+- Un pilote utilisé n'est jamais supprimé, et le point de restauration le plus récent est toujours gardé.
+
 ## 0.5.1
 
 - Le dossier commun des modules audio n'est plus attribué à l'une des applications rangées dedans : chaque gros module a son bloc.
