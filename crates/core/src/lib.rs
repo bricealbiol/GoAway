@@ -13,6 +13,8 @@ pub mod list;
 pub mod machine;
 pub mod names;
 pub mod scan;
+#[cfg(windows)]
+mod store;
 pub mod vdf;
 #[cfg(windows)]
 pub mod win;

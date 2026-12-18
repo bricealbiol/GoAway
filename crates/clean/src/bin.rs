@@ -26,6 +26,21 @@ pub fn send(path: &Path, window: isize) -> bool {
     path.symlink_metadata().is_err()
 }
 
+/// Vide la corbeille d'un disque (`C:\`), définitivement. À n'appeler qu'après confirmation.
+#[cfg(windows)]
+pub fn empty(root: &Path, window: isize) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW};
+
+    // Sans disque, Windows viderait la corbeille de tous les disques.
+    if !matches!(root.to_string_lossy().as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\']) {
+        return false;
+    }
+    let drive: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: le chemin se termine par zéro et vit pendant tout l'appel.
+    crate::shell::with_shell(|| unsafe { SHEmptyRecycleBinW(window as _, drive.as_ptr(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) } >= 0) == Some(true)
+}
+
 /// Hors de Windows, seulement pour les tests.
 #[cfg(not(windows))]
 pub fn send(path: &Path, _window: isize) -> bool {

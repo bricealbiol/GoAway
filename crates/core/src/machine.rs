@@ -23,6 +23,20 @@ pub struct RawApp {
     pub hidden: bool,
 }
 
+/// Une application du Microsoft Store.
+#[derive(Debug, Clone, Default)]
+pub struct StoreApp {
+    /// « Éditeur.Nom »
+    pub id: String,
+    /// « Éditeur.Nom_8wekyb3d8bbwe » : c'est aussi le nom de son dossier de données.
+    pub family: String,
+    /// Nom complet avec la version, demandé pour la désinstaller.
+    pub full: String,
+    pub name: Option<String>,
+    pub publisher: Option<String>,
+    pub path: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserFolder {
     Desktop,
@@ -52,6 +66,7 @@ pub struct Machine {
     pub folders: Vec<(UserFolder, PathBuf)>,
     pub steam: Option<PathBuf>,
     pub apps: Vec<RawApp>,
+    pub store: Vec<StoreApp>,
     pub launches: Vec<Launch>,
     /// Programmes ouverts pendant l'analyse.
     pub running: Vec<String>,

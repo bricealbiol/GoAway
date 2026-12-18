@@ -67,6 +67,12 @@ pub fn last_use(app_name: &str, location: Option<&str>, launches: &[Launch]) -> 
     launches.iter().filter(|l| location.is_some_and(|dir| inside(&l.target, dir)) || last(&l.target) == shortcut).map(|l| l.at).max()
 }
 
+/// Dernier lancement d'une application du Store : Windows la note « Famille!Programme ».
+pub fn last_store_use(family: &str, launches: &[Launch]) -> Option<i64> {
+    let start = format!("{}!", family.to_lowercase());
+    launches.iter().filter(|l| l.target.starts_with(&start)).map(|l| l.at).max()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

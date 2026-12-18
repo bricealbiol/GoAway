@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::apps::{App, Kind, SizeFrom};
-use crate::caches::Cache;
+use crate::caches::{Cache, folder_size};
 use crate::key::{inside, inside_or_same, last, parent, path_key};
 use crate::machine::{Machine, UserFolder};
 use crate::names::{self, Names};
@@ -205,7 +205,9 @@ fn find_owners(items: &mut BTreeMap<String, Item>, m: &Machine, apps: &[App]) {
     for (id, item) in items.iter_mut() {
         let Some(key) = id.strip_prefix("sous:") else { continue };
         let Some(name) = item.location.as_deref().map(|l| l.rsplit(['\\', '/']).next().unwrap_or(l).to_string()) else { continue };
-        item.app = names::owner(apps, key, &name).map(|a| a.id.clone());
+        // Les données d'une appli du Store portent son nom exact.
+        let store = apps.iter().find(|a| a.store.as_ref().is_some_and(|s| s.family.eq_ignore_ascii_case(&name)));
+        item.app = store.or_else(|| names::owner(apps, key, &name)).map(|a| a.id.clone());
         let place = parent(key).is_some_and(|p| data.iter().any(|d| d == p));
         let publisher = apps.iter().any(|a| Names::of(a).is_publisher(&name));
         let busy = m.running.iter().any(|r| inside(r, key));
@@ -230,6 +232,17 @@ pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache]) -> 
             a.size_from = SizeFrom::Measured;
         }
     }
+    // Windows interdit de parcourir « WindowsApps », mais laisse lire chaque application.
+    let mut hidden: Vec<(usize, u64)> = Vec::new();
+    for (i, a) in apps.iter_mut().enumerate() {
+        if let (Some(_), Some(dir), SizeFrom::Unknown) = (&a.store, &a.location, a.size_from) {
+            a.bytes = folder_size(Path::new(dir));
+            if a.bytes > 0 {
+                a.size_from = SizeFrom::Measured;
+                hidden.push((i, a.bytes));
+            }
+        }
+    }
     for (k, bytes) in caches.iter().flat_map(|c| &c.places) {
         if let Some(i) = owner(&claims, k, true) {
             own[i] = own[i].saturating_sub(*bytes);
@@ -246,6 +259,10 @@ pub fn account(tree: &Tree, m: &Machine, apps: &mut [App], caches: &[Cache]) -> 
         let idle = apps.iter().any(|a| a.key.as_ref() == Some(&c.key) && a.last_used.is_some_and(|t| m.now - t > IDLE_SECS));
         let category = if idle && bytes >= REVIEW_BYTES { Category::Review } else { c.category };
         add(c.id, c.label, category, bytes, c.detail, c.location);
+    }
+    for (i, bytes) in hidden {
+        let a = &apps[i];
+        add(format!("app:{}", a.id), a.name.clone(), if a.kind == Kind::Game { Category::Games } else { Category::Apps }, bytes, None, a.location.clone());
     }
     for (name, bytes) in &tree.root_files {
         match name.as_str() {

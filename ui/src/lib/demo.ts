@@ -9,7 +9,7 @@ const app = (name: string, kind: AppInfo["kind"], go: number, days: number | nul
   id: name.toLowerCase(), name, kind, publisher: kind === "game" ? null : "Éditeur", location: dir, bytes: go * GO,
   sizeFrom: name === "Montage vidéo" ? "declared" : "measured", lastUsed: days === null ? null : now - days * DAY,
   useFrom: days === null ? "unknown" : kind === "game" ? "steam" : days === 0 ? "running" : "windows",
-  way: kind === "game" ? "steam" : name === "Messagerie" ? "none" : "windows",
+  way: kind === "game" ? "steam" : name === "Messagerie" ? "none" : name === "Éditeur photo" ? "store" : "windows",
 });
 const steam = (n: string) => `C:\\Program Files (x86)\\Steam\\steamapps\\common\\${n}`;
 
@@ -95,6 +95,12 @@ function removed(id: string, bytes: number, ids: number[]): Removed {
 
 let listener: (p: Progress) => void = () => {};
 let stopped = false;
+let updateListener: (part: number | null) => void = () => {};
+export function onUpdateProgress(handler: (part: number | null) => void) {
+  updateListener = handler;
+  return () => (updateListener = () => {});
+}
+
 export function onProgress(handler: (p: Progress) => void) {
   listener = handler;
   return () => (listener = () => {});
@@ -104,6 +110,18 @@ export async function call(command: string, args?: Record<string, unknown>): Pro
   if (command === "drives") return [{ path: "C:\\", total: used + free, free }, { path: "D:\\", total: 931 * GO, free: 412 * GO }] satisfies Drive[];
   if (command === "last_report") return params.has("vide") ? null : report;
   if (command === "cancel") stopped = true;
+  if (command === "check_update") return params.has("maj") ? { version: "0.5.0", notes: "Analyse plus rapide" } : null;
+  if (command === "install_update") {
+    for (let i = 1; i <= 20; i++) {
+      await new Promise((r) => setTimeout(r, 60));
+      updateListener(i / 20);
+    }
+    throw "La mise à jour n’a pas pu être installée : pas de connexion.";
+  }
+  if (command === "empty_bin") {
+    const without = { ...report, free: free + 1.8 * GO, caches: caches.filter((c) => c.id !== "corbeille"), items: items.filter((i) => i.id !== "cache:corbeille") };
+    return { report: without, freed: 1.8 * GO, binned: { bytes: 0, count: 0, failed: [] } } satisfies Removed;
+  }
   if (command === "uninstall") {
     if (params.has("refus")) throw "Désinstallation annulée.";
     removing = (args as { id: string }).id;

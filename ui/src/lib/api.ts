@@ -26,6 +26,12 @@ export const finishUninstall = (ids: number[]) => call<Removed>("finish_uninstal
 export const forgetUninstall = () => call<void>("forget_uninstall");
 /** Met à la corbeille un dossier du rapport qui n'appartient à aucune application. */
 export const discardFolder = (id: string) => call<Removed>("discard_folder", { id });
+/** Vide la corbeille du disque analysé, définitivement. */
+export const emptyBin = () => call<Removed>("empty_bin");
+/** Version plus récente de GoAway, s'il y en a une. */
+export const checkUpdate = () => call<{ version: string; notes: string | null } | null>("check_update");
+/** Télécharge et installe la nouvelle version : GoAway se ferme, puis se rouvre. */
+export const installUpdate = () => call<void>("install_update");
 /** Ouvre l'Explorateur sur un dossier du dernier rapport. */
 export const reveal = (kind: "app" | "cache" | "item", id: string) => call<void>("reveal", { kind, id });
 
@@ -36,4 +42,10 @@ export async function onProgress(handler: (p: Progress) => void): Promise<() => 
 
 export async function windowAction(action: "minimize" | "toggleMaximize" | "close") {
   if (inApp) await (await import("@tauri-apps/api/window")).getCurrentWindow()[action]();
+}
+
+/** Part déjà téléchargée, de 0 à 1, ou `null` si la taille est inconnue. */
+export async function onUpdateProgress(handler: (part: number | null) => void): Promise<() => void> {
+  if (!inApp) return import.meta.env.DEV ? (await import("./demo")).onUpdateProgress(handler) : () => {};
+  return (await import("@tauri-apps/api/event")).listen<number | null>("update", (e) => handler(e.payload));
 }

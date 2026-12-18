@@ -202,6 +202,7 @@ mod tests {
             steam_id: None,
             way: Way::None,
             uninstall: None,
+            store: None,
         }
     }
 

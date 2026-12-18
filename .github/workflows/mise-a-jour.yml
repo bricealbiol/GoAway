@@ -1,0 +1,52 @@
+name: Essai de mise à jour
+
+# À lancer à la main quand le système de mise à jour change.
+on:
+  workflow_dispatch:
+  push:
+    branches: [diagnostic]
+
+permissions:
+  contents: read
+
+jobs:
+  essai:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Deux clés créées pour l'occasion : la vraie n'est jamais utilisée ici.
+      - name: Fabriquer deux versions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item essai -ItemType Directory | Out-Null
+          foreach ($key in 'bonne', 'fausse') { npx tauri signer generate --ci -w "essai\$key.key" -p '' | Out-Null }
+          $updater = @{ pubkey = (Get-Content essai\bonne.key.pub -Raw).Trim(); endpoints = @('http://127.0.0.1:8123/latest.json'); dangerousInsecureTransportProtocol = $true }
+          @{ plugins = @{ updater = $updater } } | ConvertTo-Json -Depth 9 | Set-Content essai\ancienne.json
+          @{ version = '9.0.0'; plugins = @{ updater = $updater }; bundle = @{ createUpdaterArtifacts = $true } } | ConvertTo-Json -Depth 9 | Set-Content essai\nouvelle.json
+          npx tauri build --config essai\ancienne.json
+          if ($LASTEXITCODE) { exit 1 }
+          Move-Item target\release\bundle\nsis\*.exe essai\ancienne.exe
+          $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content essai\bonne.key -Raw
+          $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
+          npx tauri build --config essai\nouvelle.json
+          if ($LASTEXITCODE) { exit 1 }
+          Move-Item target\release\bundle\nsis\*9.0.0*.exe essai\nouvelle.exe
+          Move-Item target\release\bundle\nsis\*9.0.0*.sig essai\bonne.sig
+          npx tauri signer sign -f essai\fausse.key -p '' essai\nouvelle.exe | Out-Null
+          Move-Item essai\nouvelle.exe.sig essai\fausse.sig
+      - name: Mettre à jour
+        shell: pwsh
+        run: |
+          $key = 'HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          foreach ($name in 'goaway.exe', '*') { reg add $key /v $name /d '--remote-debugging-port=9222' /f }
+          Start-Process essai\ancienne.exe /S -Wait
+          node essais/mise-a-jour.mjs "$env:LOCALAPPDATA\GoAway\goaway.exe" essai\nouvelle.exe essai\bonne.sig essai\fausse.sig
+          exit $LASTEXITCODE
+        timeout-minutes: 10

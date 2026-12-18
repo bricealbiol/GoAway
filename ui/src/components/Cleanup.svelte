@@ -12,8 +12,9 @@
     onreport: (report: Report) => void;
     onclean: (caches: string[], keep: string[]) => Promise<void>;
     oncancel: () => void;
+    onemptybin: () => void;
   }
-  let { report, cleaning, outcome, onreport, onclean, oncancel }: Props = $props();
+  let { report, cleaning, outcome, onreport, onclean, oncancel, onemptybin }: Props = $props();
 
   let failed = $state("");
   /** Caches décochés, et gros dossiers temporaires à garder. Tout le reste est coché. */
@@ -99,6 +100,7 @@
         {/each}
       {/if}
       <p class="muted advice">{c.advice}{#if c.location}&nbsp;<button class="link" onclick={() => show(c)}>Ouvrir le dossier</button>{/if}</p>
+      {#if c.id === "corbeille"}<button class="btn bin" disabled={busy} onclick={onemptybin}>Vider la corbeille</button>{/if}
     </div>
   </section>
 {/snippet}
@@ -112,7 +114,7 @@
     {#each safe as c (c.id)}{@render group(c)}{:else}<p class="muted">Aucun cache à nettoyer sur ce disque.</p>{/each}
     {#if check.length}
       <h2 class="check">À vérifier vous-même</h2>
-      <p class="muted under">GoAway montre leur taille, mais ne les supprime pas.</p>
+      <p class="muted under">GoAway montre leur taille et ne les supprime pas de lui-même.</p>
       {#each check as c (c.id)}{@render group(c)}{/each}
     {/if}
   </main>
@@ -196,6 +198,7 @@
   input { width: 16px; height: 16px; margin: 2px 0; flex: none; accent-color: var(--accent); cursor: pointer; }
   input:disabled { cursor: default; }
   .inset { padding-left: 28px; }
+  .bin { margin-top: 8px; }
   .pick { margin: 10px 0 2px; font-size: 13px; }
   label.line { cursor: pointer; }
   label.line > :first-child { flex: none; }

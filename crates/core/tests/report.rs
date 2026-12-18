@@ -63,6 +63,7 @@ fn fake_pc(c: &Path) -> Machine {
         temp: u.join("AppData/Local/Temp"),
         folders: vec![(UserFolder::Videos, u.join("Videos")), (UserFolder::Documents, u.join("Documents"))],
         steam: Some(steam.clone()),
+        store: vec![],
         apps: vec![
             raw("Steam", "Steam", &steam),
             raw("Steam App 11", "Citadelle", &steam.join("steamapps/common/Citadelle")),
@@ -132,6 +133,37 @@ fn les_gros_dossiers_partages_sont_detailles() {
     assert_eq!(mo(&r, "compte"), Some(1));
     let medal = r.items.iter().find(|i| i.label == "Medal").unwrap();
     assert!(Path::new(medal.location.as_ref().unwrap()).is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn une_appli_du_store_se_mesure_meme_si_son_dossier_est_cache() {
+    use goaway_core::apps::Way;
+    use goaway_core::machine::StoreApp;
+    let t = tempfile::tempdir().unwrap();
+    let mut m = fake_pc(t.path());
+    // Le dossier des applis du Store est sur le disque, mais pas dans l'analyse.
+    let place = t.path().join("Program Files/WindowsApps");
+    let elsewhere = tempfile::tempdir().unwrap();
+    file(&elsewhere.path().join("Studio.Dessin_1/dessin.exe"), 40);
+    fs::create_dir_all(t.path().join("Program Files")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), &place).unwrap();
+    file(&m.local.join("Packages/Studio.Dessin_8wekyb3d8bbwe/x"), 110);
+    m.free -= 150 * MO;
+    m.store = vec![StoreApp {
+        id: "Studio.Dessin".into(),
+        family: "Studio.Dessin_8wekyb3d8bbwe".into(),
+        name: Some("Dessin".into()),
+        path: place.join("Studio.Dessin_1").to_string_lossy().into_owned(),
+        ..StoreApp::default()
+    }];
+    let r = analyse(&m, &Progress::default(), None).unwrap();
+    assert_eq!(r.items.iter().map(|i| i.bytes).sum::<u64>(), m.total - m.free);
+    let a = r.apps.iter().find(|a| a.name == "Dessin").unwrap();
+    assert_eq!((a.bytes / MO, a.way), (40, Way::Store));
+    assert_eq!(mo(&r, "app:store:studio.dessin_8wekyb3d8bbwe"), Some(40));
+    let data = r.items.iter().find(|i| i.detail.as_deref().is_some_and(|d| d.ends_with("Studio.Dessin_8wekyb3d8bbwe"))).unwrap();
+    assert_eq!((data.app.as_deref(), data.orphan), (Some("store:studio.dessin_8wekyb3d8bbwe"), false));
 }
 
 #[test]

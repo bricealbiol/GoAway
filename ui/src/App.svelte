@@ -5,6 +5,8 @@
   import Apps from "./components/Apps.svelte";
   import Cleanup from "./components/Cleanup.svelte";
   import Removal from "./components/Removal.svelte";
+  import EmptyBin from "./components/EmptyBin.svelte";
+  import UpdateNotice from "./components/UpdateNotice.svelte";
   import Overview from "./components/Overview.svelte";
   import TopBar, { type Tab } from "./components/TopBar.svelte";
   import Welcome from "./components/Welcome.svelte";
@@ -18,6 +20,7 @@
   let cleaning = $state.raw<Progress | null>(null);
   let outcome = $state.raw<Outcome | null>(null);
   let removing = $state.raw<{ app: AppInfo } | { folder: Item } | null>(null);
+  let emptying = $state(false);
   let error = $state("");
   let selectedApp = $state("");
 
@@ -83,6 +86,7 @@
 </script>
 
 <TopBar bind:tab bind:drive {drives} report={current} busy={progress !== null || cleaning !== null} onanalyse={analyse} />
+<UpdateNotice />
 {#if error}
   <p class="error" role="alert">{error}</p>
 {/if}
@@ -94,15 +98,26 @@
   {:else if tab === "apps"}
     <Apps report={current} bind:selected={selectedApp} onuninstall={(app) => (removing = { app })} />
   {:else}
-    <Cleanup report={current} {cleaning} {outcome} onreport={(r) => (report = r)} onclean={clean} oncancel={api.cancel} />
+    <Cleanup report={current} {cleaning} {outcome} onreport={(r) => (report = r)} onclean={clean} oncancel={api.cancel} onemptybin={() => (emptying = true)} />
   {/if}
 {/if}
 {#if removing}
   <Removal
     target={removing}
     onreport={(r) => (report = r)}
-    onclose={async () => {
+    onclose={async (bin) => {
       removing = null;
+      emptying = bin;
+      drives = await api.drives();
+    }}
+  />
+{/if}
+{#if emptying && current}
+  <EmptyBin
+    report={current}
+    onreport={(r) => (report = r)}
+    onclose={async () => {
+      emptying = false;
       drives = await api.drives();
     }}
   />

@@ -20,12 +20,19 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Default)]
-struct Session {
+pub struct Session {
     running: Mutex<Option<Arc<Progress>>>,
     /// Dernier rapport, tel qu'envoyé à l'interface.
     report: Mutex<Option<Value>>,
     /// Désinstallation en cours.
     removal: Mutex<Option<Removal>>,
+}
+
+impl Session {
+    /// Analyse, nettoyage ou désinstallation en cours.
+    pub fn busy(&self) -> bool {
+        lock(&self.running).is_some() || lock(&self.removal).is_some()
+    }
 }
 
 struct Removal {
@@ -283,6 +290,19 @@ fn forget_uninstall(session: State<'_, Session>) {
     *lock(&session.removal) = None;
 }
 
+/// Vide la corbeille du disque analysé, en entier et définitivement.
+#[tauri::command(async)]
+fn empty_bin(app: AppHandle, session: State<'_, Session>) -> Result<Removed, String> {
+    let _work = Running::start(&app, &session)?;
+    let (machine, steam) = current_machine(&session)?;
+    if !goaway_clean::bin::empty(&machine.root, window(&app)) {
+        return Err("Windows n’a pas pu vider la corbeille.".into());
+    }
+    let report = refresh(&app, &session, &machine, &steam)?;
+    let freed = report["free"].as_u64().unwrap_or(0).saturating_sub(machine.free);
+    Ok(Removed { report, freed, binned: Binned::default() })
+}
+
 /// Met à la corbeille un dossier du rapport qui n'appartient à aucune application.
 #[tauri::command(async)]
 fn discard_folder(app: AppHandle, session: State<'_, Session>, id: String) -> Result<Removed, String> {
@@ -362,6 +382,7 @@ fn taskbar_icon(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             taskbar_icon(app.handle())?;
             Ok(fit(app.handle())?)
@@ -380,7 +401,10 @@ pub fn run() {
             find_leftovers,
             finish_uninstall,
             forget_uninstall,
-            discard_folder
+            discard_folder,
+            empty_bin,
+            crate::update::check_update,
+            crate::update::install_update
         ])
         .run(tauri::generate_context!())
         .expect("démarrage de GoAway");

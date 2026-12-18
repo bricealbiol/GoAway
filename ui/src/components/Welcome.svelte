@@ -27,7 +27,7 @@
     {:else}
       <h1>{first ? "Qu’est-ce qui remplit ce PC ?" : `Le disque ${name} n’a pas encore été analysé`}</h1>
       {#if info}<p class="num">{size(info.free)} libres sur {size(info.total)}</p>{/if}
-      <p class="muted">GoAway lit la taille des fichiers, jamais leur contenu. Rien n’est envoyé sur Internet, ni supprimé sans votre accord.</p>
+      <p class="muted">GoAway lit la taille des fichiers, jamais leur contenu. Vos fichiers ne quittent pas ce PC, et rien n’est supprimé sans votre accord.</p>
       <button class="btn primary" onclick={onanalyse}>Analyser le disque {name}</button>
     {/if}
   </div>

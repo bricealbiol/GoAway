@@ -8,7 +8,8 @@
     /** Application à désinstaller, ou dossier sans propriétaire à jeter. */
     target: { app: AppInfo } | { folder: Item };
     onreport: (report: Report) => void;
-    onclose: () => void;
+    /** `bin` : la personne veut vider la corbeille maintenant. */
+    onclose: (bin: boolean) => void;
   }
   let { target, onreport, onclose }: Props = $props();
 
@@ -37,7 +38,9 @@
         ? `Epic Games s’ouvre. Dans la bibliothèque, cliquez sur les trois points à côté de ${name}, puis sur Désinstaller.`
         : app?.way === "xbox"
           ? `Les paramètres de Windows s’ouvrent. Cherchez ${name}, cliquez sur les trois points, puis sur Désinstaller.`
-          : `Suivez les étapes du programme de désinstallation de ${name}.`,
+          : app?.way === "store"
+            ? `Windows retire ${name}.`
+            : `Suivez les étapes du programme de désinstallation de ${name}.`,
   );
 
   onMount(() => dialog?.showModal());
@@ -97,7 +100,7 @@
     onreport(r.report);
   }
 
-  function close() {
+  function close(bin = false) {
     // Rien à interrompre au milieu d'un déplacement vers la corbeille.
     if (step === "work" || step === "search") return;
     if (step === "wait" || step === "ask") void api.forgetUninstall();
@@ -105,7 +108,7 @@
     if (step === "choose") return void attempt(() => finish([]), "choose");
     alive = false;
     dialog?.close();
-    onclose();
+    onclose(bin);
   }
 </script>
 
@@ -123,7 +126,11 @@
   {#if step === "ask"}
     {#if app}
       <h2 id="titre">Désinstaller {name} ?</h2>
-      <p class="muted">GoAway ouvre le programme de désinstallation de l’application, puis cherche ce qu’il a laissé. Vous choisirez ensuite quoi supprimer.</p>
+      {#if app.way === "store"}
+        <p class="muted">Windows retire l’application et ses données : réglages, et sauvegardes qui ne sont pas en ligne. Elles ne passent pas par la corbeille.</p>
+      {:else}
+        <p class="muted">GoAway ouvre le programme de désinstallation de l’application, puis cherche ce qu’il a laissé. Vous choisirez ensuite quoi supprimer.</p>
+      {/if}
     {:else}
       <h2 id="titre">Mettre « {name} » à la corbeille ?</h2>
       <p class="muted">Ce dossier peut contenir des réglages ou des sauvegardes. Vous pourrez le récupérer tant que la corbeille n’est pas vidée. La place sera libérée quand vous la viderez.</p>
@@ -131,7 +138,7 @@
     {#if failed}<p class="failed" role="alert">{failed}</p>{/if}
     <div class="buttons">
       <!-- svelte-ignore a11y_autofocus -->
-      <button class="btn" autofocus onclick={close}>Annuler</button>
+      <button class="btn" autofocus onclick={() => close()}>Annuler</button>
       <button class="btn danger" onclick={start}>{app ? "Désinstaller" : "Mettre à la corbeille"}</button>
     </div>
   {:else if step === "wait"}
@@ -140,7 +147,7 @@
     <p class="muted" role="status">{stuck ? `${name} est toujours sur ce PC. Si le programme de désinstallation est toujours ouvert, terminez-le. Sinon, relancez-le.` : "GoAway continue tout seul dès que c’est fini."}</p>
     <div class="wait" class:still={stuck} aria-hidden="true"><span></span></div>
     <div class="buttons">
-      <button class="btn" onclick={close}>Arrêter là</button>
+      <button class="btn" onclick={() => close()}>Arrêter là</button>
       {#if stuck}<button class="btn primary" onclick={() => { step = "ask"; void start(); }}>Relancer</button>{/if}
     </div>
   {:else if step === "search" || step === "work"}
@@ -158,7 +165,7 @@
     <p class="muted small">Tout va à la corbeille. Les réglages du registre sont d’abord copiés dans le dossier de GoAway.</p>
     {#if failed}<p class="failed" role="alert">{failed}</p>{/if}
     <div class="buttons">
-      <button class="btn" onclick={close}>Tout garder</button>
+      <button class="btn" onclick={() => close()}>Tout garder</button>
       <button class="btn danger" disabled={!chosen.length} onclick={() => attempt(() => finish(chosen.map((l) => l.id)), "choose")}>{weight > 0 ? `Mettre ${size(weight)} à la corbeille` : "Mettre à la corbeille"}</button>
     </div>
   {:else if result}
@@ -171,8 +178,9 @@
       <ul>{#each result.binned.failed as f (f)}<li class="path">{f}</li>{/each}</ul>
     {/if}
     <div class="buttons">
+      {#if result.binned.bytes > 0}<button class="btn" onclick={() => close(true)}>Vider la corbeille</button>{/if}
       <!-- svelte-ignore a11y_autofocus -->
-      <button class="btn primary" autofocus onclick={close}>Fermer</button>
+      <button class="btn primary" autofocus onclick={() => close()}>Fermer</button>
     </div>
   {/if}
 </dialog>

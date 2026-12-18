@@ -49,6 +49,19 @@ powershell(`
   if ($LASTEXITCODE -ne 0) { throw 'makensis a échoué' }
   Start-Process essais\\jeu-essai-setup.exe -Wait`);
 writeFileSync(`${GAME}\\data.pak`, Buffer.alloc(300 * 1024 * 1024, 1));
+writeFileSync(`${GAME}\\reste.log`, Buffer.alloc(5 * 1024 * 1024, 1));
+
+// Une application du Store. Windows n'accepte une application non signée qu'en mode développeur.
+const STORE = `${TRIAL}\\Boutique`;
+mkdirSync(STORE, { recursive: true });
+powershell(`
+  reg add 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock' /v AllowDevelopmentWithoutDevLicense /t REG_DWORD /d 1 /f | Out-Null
+  Copy-Item essais\\boutique\\AppxManifest.xml '${STORE}'
+  Copy-Item src-tauri\\icons\\128x128.png '${STORE}\\logo.png'
+  Copy-Item "$env:SystemRoot\\System32\\whoami.exe" '${STORE}\\app.exe'
+  powershell.exe -NoProfile -Command "Add-AppxPackage -Register '${STORE}\\AppxManifest.xml' -ErrorAction Stop"
+  if ($LASTEXITCODE -ne 0) { throw 'enregistrement refusé' }`);
+writeFileSync(`${STORE}\\images.dat`, Buffer.alloc(200 * 1024 * 1024, 1));
 
 const app = spawn(exe, { stdio: "inherit", env: { ...process.env, TEMP, TMP: TEMP } });
 let exited = null;
@@ -185,6 +198,36 @@ try {
   };
   console.log("\nAprès la désinstallation :", there);
   if (Object.values(there).includes(false)) throw new Error("La désinstallation n'a pas laissé le PC comme prévu.");
+
+  // Application du Store : Windows la retire sans ouvrir de fenêtre.
+  await tab("Applications").click();
+  await page.locator("tr", { hasText: "Dessin Essai" }).click();
+  await shot("12-store");
+  if (!/200 Mo/.test((await page.locator("aside").innerText()).replace(/\s/g, " "))) throw new Error("La taille de l'application du Store est fausse.");
+  await page.getByRole("button", { name: "Désinstaller" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Désinstaller" }).click();
+  // Enregistrée depuis un simple dossier, elle le laisse derrière elle.
+  await page.getByText("Ce que Dessin Essai a laissé").waitFor({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Tout garder" }).click();
+  await page.getByText("Désinstallation terminée").waitFor({ timeout: 60_000 });
+  await page.getByRole("dialog").getByRole("button", { name: "Fermer" }).click();
+  const still = powershell(`powershell.exe -NoProfile -Command "(Get-AppxPackage Studio.Dessin | Measure-Object).Count"`);
+  if (still !== "0") throw new Error("L'application du Store est toujours installée.");
+
+  // Corbeille de ce disque seulement.
+  await tab("Nettoyage").click();
+  await page.getByRole("button", { name: "Vider la corbeille" }).click();
+  await page.getByRole("dialog").waitFor();
+  await shot("13-corbeille");
+  await page.getByRole("dialog").getByRole("button", { name: "Vider la corbeille" }).click();
+  await page.getByText("La corbeille est vide").waitFor({ timeout: 60_000 });
+  await shot("14-corbeille-vide");
+  await page.getByRole("dialog").getByRole("button", { name: "Fermer" }).click();
+  const bin = powershell("(New-Object -ComObject Shell.Application).Namespace(10).Items() | ForEach-Object Name");
+  console.log("\nReste dans la corbeille, après celle de", letter, ":", bin.split(/\s*\n/));
+  if (/reste/.test(bin)) throw new Error("La corbeille de ce disque n'est pas vide.");
+  if (!/install/.test(bin)) throw new Error("La corbeille d'un autre disque a été vidée.");
+  if (await page.getByRole("button", { name: "Vider la corbeille" }).isVisible()) throw new Error("La corbeille vide est encore affichée.");
   if (problems.length) throw new Error(`Erreurs dans la fenêtre :\n${problems.join("\n")}`);
 } catch (e) {
   console.error(e);

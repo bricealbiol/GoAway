@@ -32,7 +32,23 @@ impl Drop for Process {
 /// Passe par Windows, comme un double-clic : c'est lui qui demande les droits
 /// administrateur si le programme en a besoin. `None` si rien n'est à surveiller.
 pub fn open(what: &Launch, window: isize) -> Result<Option<Process>, String> {
+    if let Launch::Package(full) = what {
+        return remove_package(full).map(|()| None);
+    }
     crate::shell::with_shell(|| execute(what, window)).unwrap_or_else(|| Err(FAILED.into()))
+}
+
+/// Retire une application du Store de ce compte, avec ses données. Attend la fin.
+fn remove_package(full: &str) -> Result<(), String> {
+    use windows::Management::Deployment::PackageManager;
+    use windows::core::HSTRING;
+    let done = PackageManager::new().and_then(|m| m.RemovePackageAsync(&HSTRING::from(full))).and_then(|work| work.join());
+    let said = |text: String| format!("Windows n’a pas pu désinstaller cette application. {text}").trim_end().to_string();
+    match done {
+        Ok(r) if r.ExtendedErrorCode().is_ok_and(|code| code.is_ok()) => Ok(()),
+        Ok(r) => Err(said(r.ErrorText().map(|t| t.to_string_lossy()).unwrap_or_default())),
+        Err(e) => Err(said(e.message())),
+    }
 }
 
 const FAILED: &str = "Le programme de désinstallation ne s’ouvre pas. Il a peut-être déjà été supprimé.";
@@ -42,6 +58,7 @@ fn execute(what: &Launch, window: isize) -> Result<Option<Process>, String> {
     let (file, args) = match what {
         Launch::Link(url) => (wide(url), vec![0]),
         Launch::Program { path, args } => (wide(path), wide(args)),
+        Launch::Package(_) => return Err(FAILED.into()),
     };
     // SAFETY: les chaînes se terminent par zéro et vivent pendant tout l'appel.
     unsafe {

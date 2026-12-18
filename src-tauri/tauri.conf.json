@@ -36,5 +36,12 @@
     "windows": {
       "nsis": { "installMode": "currentUser", "languages": ["French"] }
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDYzMjZDMjNGMEYwMTZDNjcKUldSbmJBRVBQOEltWSt4U0dBWjNTOFFCMUp4MmxSdW1Nem1QS0tQNzJSSUo2M2xKbEp1ZjBmY0gK",
+      "endpoints": ["https://github.com/bricealbiol/GoAway/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
   }
 }

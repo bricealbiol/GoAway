@@ -3,6 +3,8 @@
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod update;
 
 #[cfg(windows)]
 fn main() {

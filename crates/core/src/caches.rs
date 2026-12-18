@@ -306,8 +306,12 @@ pub fn list(m: &Machine, steam: &Steam) -> Vec<Spec> {
 
 /// Taille de chaque cache présent sur le disque.
 pub fn measure(m: &Machine, steam: &Steam) -> Vec<Cache> {
-    list(m, steam).into_iter().map(size_of).filter(|c| c.removable > 0 || c.kept > 0).collect()
+    let empty = |c: &Cache| c.removable + c.kept == 0 || c.id == "corbeille" && c.removable <= EMPTY_BIN;
+    list(m, steam).into_iter().map(size_of).filter(|c| !empty(c)).collect()
 }
+
+/// Une corbeille vide garde un petit fichier « desktop.ini » par compte.
+const EMPTY_BIN: u64 = 600;
 
 /// Nombre de gros éléments nommés, et taille à partir de laquelle ils comptent.
 const NAMED: usize = 8;
@@ -443,7 +447,9 @@ mod tests {
     fn la_corbeille_est_a_verifier() {
         let t = tempfile::tempdir().unwrap();
         let m = machine(t.path());
-        file(&t.path().join("$Recycle.Bin/S-1-5/x"), 5);
+        file(&t.path().join("$Recycle.Bin/S-1-5/desktop.ini"), 129);
+        assert!(measure(&m, &Steam::default()).is_empty(), "une corbeille vide ne doit pas apparaître");
+        file(&t.path().join("$Recycle.Bin/S-1-5/x"), 5000);
         let c = measure(&m, &Steam::default());
         assert_eq!((c[0].id, c[0].safe), ("corbeille", false));
     }

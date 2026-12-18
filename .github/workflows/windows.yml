@@ -38,17 +38,28 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test -p goaway-core -p goaway-clean
 
+      # Avec la clé de signature, la version peut être proposée aux GoAway déjà installés.
+      # Sans elle, l'installateur est fabriqué quand même.
       - name: Installateur
-        run: npx tauri build
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          if ($env:TAURI_SIGNING_PRIVATE_KEY) { npx tauri build --config '{"bundle":{"createUpdaterArtifacts":true}}' }
+          else { npx tauri build }
+          exit $LASTEXITCODE
 
       - uses: actions/upload-artifact@v7
         with:
           name: GoAway-installateur
-          path: target/release/bundle/nsis/*.exe
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.sig
           if-no-files-found: error
 
       # On l'installe, elle s'ouvre, analyse D:, affiche chaque page, vide un faux dossier
-      # temporaire et désinstalle un petit programme. Le C: de ces machines est si
+      # temporaire, la corbeille, et désinstalle un programme et une application du Store. Le C: de ces machines est si
       # lent à la première lecture qu'une analyse complète y prend plus de 25 minutes. Pour
       # l'essayer quand même : `cargo run --release -p goaway-core --bin goaway-cli -- C:\`.
       - name: Installer et utiliser l'application
@@ -68,3 +79,25 @@ jobs:
           name: captures
           path: captures
           if-no-files-found: ignore
+
+  # Une version est publiée quand son numéro change dans Cargo.toml, et seulement si tout
+  # ce qui précède a réussi.
+  publication:
+    needs: installateur
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: publication
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: GoAway-installateur
+          path: fichiers
+      - name: Publier la version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/publier.sh fichiers

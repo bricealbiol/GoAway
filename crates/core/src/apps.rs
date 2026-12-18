@@ -7,8 +7,8 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::key::{inside, inside_or_same, key, last, path_key};
-use crate::launches::last_use;
-use crate::machine::{Machine, RawApp};
+use crate::launches::{last_store_use, last_use};
+use crate::machine::{Machine, RawApp, StoreApp};
 use crate::vdf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -49,6 +49,8 @@ pub enum Way {
     Epic,
     /// Les paramètres de Windows.
     Xbox,
+    /// Windows, sans ouvrir de programme.
+    Store,
     None,
 }
 
@@ -73,6 +75,8 @@ pub struct App {
     /// Commande de désinstallation, telle que Windows l'a enregistrée.
     #[serde(skip)]
     pub uninstall: Option<String>,
+    #[serde(skip)]
+    pub store: Option<StoreApp>,
 }
 
 /// Un jeu trouvé dans une bibliothèque Steam.
@@ -229,6 +233,43 @@ fn looks_like_game(k: &str, raw: &RawApp) -> bool {
         || raw.id.starts_with("Uplay Install")
 }
 
+/// Applications du Store qui font partie de Windows : les retirer casse autre chose.
+fn part_of_windows(id: &str) -> bool {
+    let n = id.to_lowercase();
+    let essential = [
+        "microsoft.windowsstore",
+        "microsoft.storepurchaseapp",
+        "microsoft.desktopappinstaller",
+        "microsoft.sechealthui",
+        "microsoft.gamingservices",
+        "microsoft.xboxidentityprovider",
+    ];
+    essential.contains(&n.as_str())
+        || ["microsoftwindows.", "microsoft.microsoftedge", "microsoft.languageexperiencepack", "microsoft.winget.", "microsoft.windowsappruntime"].iter().any(|p| n.starts_with(p))
+        // Lecture des formats HEIF, AV1, WebP…
+        || n.starts_with("microsoft.") && (n.ends_with("extension") || n.ends_with("extensions"))
+}
+
+/// Ce que l'on sait d'une application au moment où on la trouve.
+struct Found {
+    id: String,
+    name: String,
+    kind: Kind,
+    way: Way,
+    publisher: Option<String>,
+    dir: Option<String>,
+    declared: Option<u64>,
+    steam: Option<(u32, Option<i64>)>,
+    uninstall: Option<String>,
+    store: Option<StoreApp>,
+}
+
+impl Found {
+    fn new(id: String, name: &str, kind: Kind, way: Way, dir: Option<String>) -> Found {
+        Found { id, name: name.to_string(), kind, way, dir, publisher: None, declared: None, steam: None, uninstall: None, store: None }
+    }
+}
+
 /// Liste des applications présentes sur le disque analysé, sans leur taille.
 pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
     let root = path_key(&m.root);
@@ -237,15 +278,8 @@ pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
     let system = inside(&path_key(&m.windows), &root);
     let mut apps: Vec<App> = Vec::new();
     let mut places: HashSet<String> = HashSet::new();
-    let mut push = |id: String,
-                    name: String,
-                    kind: Kind,
-                    publisher: Option<String>,
-                    dir: Option<String>,
-                    declared: Option<u64>,
-                    steam: Option<(u32, Option<i64>)>,
-                    uninstall: Option<String>| {
-        let k = dir.as_deref().map(key);
+    let mut push = |f: Found| {
+        let k = f.dir.as_deref().map(key);
         match &k {
             Some(k) if !inside(k, &root) || !places.insert(k.clone()) => return,
             None if !system => return,
@@ -253,8 +287,11 @@ pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
         }
         // Lancé en ce moment, sinon la date la plus récente entre Steam et Windows.
         let running = k.as_deref().is_some_and(|k| m.running.iter().any(|r| inside(r, k)));
-        let from_windows = last_use(&name, k.as_deref(), &m.launches);
-        let from_steam = steam.and_then(|s| s.1);
+        let from_windows = match &f.store {
+            Some(s) => last_store_use(&s.family, &m.launches),
+            None => last_use(&f.name, k.as_deref(), &m.launches),
+        };
+        let from_steam = f.steam.and_then(|s| s.1);
         let (last_used, use_from) = if running {
             (Some(m.now), UseFrom::Running)
         } else {
@@ -264,36 +301,41 @@ pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
                 _ => (None, UseFrom::Unknown),
             }
         };
-        let way = match id.split(':').next() {
-            Some("steam") => Way::Steam,
-            Some("epic") => Way::Epic,
-            Some("xbox") => Way::Xbox,
-            _ if uninstall.is_some() => Way::Windows,
-            _ => Way::None,
-        };
         apps.push(App {
-            id,
-            name,
-            kind,
-            publisher,
-            location: dir,
+            id: f.id,
+            name: f.name,
+            kind: f.kind,
+            publisher: f.publisher,
+            location: f.dir,
             key: k,
-            bytes: declared.unwrap_or(0),
-            size_from: if declared.is_some() { SizeFrom::Declared } else { SizeFrom::Unknown },
+            bytes: f.declared.unwrap_or(0),
+            size_from: if f.declared.is_some() { SizeFrom::Declared } else { SizeFrom::Unknown },
             last_used: last_used.map(|t| t.min(m.now)),
             use_from,
-            steam_id: steam.map(|s| s.0),
-            way,
-            uninstall,
+            steam_id: f.steam.map(|s| s.0),
+            way: f.way,
+            uninstall: f.uninstall,
+            store: f.store,
         });
     };
 
-    // Steam et Epic d'abord : leurs informations sont plus sûres que le registre.
+    // Steam, Epic et le Store d'abord : leurs informations sont plus sûres que le registre.
     for g in &steam.games {
-        push(format!("steam:{}", g.id), g.name.clone(), Kind::Game, None, Some(g.dir.clone()), None, Some((g.id, g.last_played)), None);
+        push(Found { steam: Some((g.id, g.last_played)), ..Found::new(format!("steam:{}", g.id), &g.name, Kind::Game, Way::Steam, Some(g.dir.clone())) });
     }
     for (id, name, dir) in read_epic(&m.program_data) {
-        push(format!("epic:{id}"), name, Kind::Game, None, Some(dir), None, None, None);
+        push(Found::new(format!("epic:{id}"), &name, Kind::Game, Way::Epic, Some(dir)));
+    }
+    let xbox = m.root.join("XboxGames");
+    for s in m.store.iter().filter(|s| !part_of_windows(&s.id) && !inside(&key(&s.path), &path_key(&m.windows))) {
+        // « XboxGames\Jeu\Content » : le dossier du jeu est au-dessus.
+        let game = inside(&key(&s.path), &path_key(&xbox));
+        let depth = path_key(&xbox).split('/').count() + 1;
+        let end = s.path.match_indices(['\\', '/']).nth(depth - 1).map(|(i, _)| i).filter(|_| game);
+        let dir = s.path[..end.unwrap_or(s.path.len())].to_string();
+        let name = s.name.as_deref().unwrap_or_else(|| s.id.rsplit('.').next().unwrap_or(&s.id));
+        let kind = if game { Kind::Game } else { Kind::Software };
+        push(Found { publisher: s.publisher.clone(), store: Some(s.clone()), ..Found::new(format!("store:{}", s.family.to_lowercase()), name, kind, Way::Store, Some(dir)) });
     }
     for raw in &m.apps {
         if raw.hidden || raw.name.trim().is_empty() || is_runtime(&raw.name) {
@@ -306,23 +348,24 @@ pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
         }
         let dir = locate(raw, m);
         let game = dir.as_deref().is_some_and(|d| looks_like_game(&key(d), raw));
-        push(
-            format!("reg:{}", raw.id.to_lowercase()),
-            raw.name.trim().to_string(),
-            if game { Kind::Game } else { Kind::Software },
-            raw.publisher.clone(),
-            dir,
-            raw.declared_size,
-            None,
-            raw.uninstall.clone(),
-        );
+        push(Found {
+            publisher: raw.publisher.clone(),
+            declared: raw.declared_size,
+            uninstall: raw.uninstall.clone(),
+            ..Found::new(
+                format!("reg:{}", raw.id.to_lowercase()),
+                raw.name.trim(),
+                if game { Kind::Game } else { Kind::Software },
+                if raw.uninstall.is_some() { Way::Windows } else { Way::None },
+                dir,
+            )
+        });
     }
-    // Jeux Xbox : un dossier par jeu, absents du registre.
-    let xbox = m.root.join("XboxGames");
+    // Jeux Xbox que Windows n'a pas déjà donnés : un dossier par jeu.
     for e in fs::read_dir(&xbox).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if e.file_type().is_ok_and(|t| t.is_dir()) && name != "GameSave" {
-            push(format!("xbox:{}", name.to_lowercase()), name, Kind::Game, None, Some(e.path().to_string_lossy().into_owned()), None, None, None);
+            push(Found::new(format!("xbox:{}", name.to_lowercase()), &name, Kind::Game, Way::Xbox, Some(e.path().to_string_lossy().into_owned())));
         }
     }
     apps
@@ -331,6 +374,7 @@ pub fn collect(m: &Machine, steam: &Steam) -> Vec<App> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launches::Launch;
     use std::path::PathBuf;
 
     fn machine() -> Machine {
@@ -437,5 +481,38 @@ mod tests {
         assert!(t("..").is_none());
         assert!(t("../../Windows").is_none());
         assert!(t("Jeu").is_some());
+    }
+
+    #[test]
+    fn applis_du_store() {
+        let mut m = machine();
+        let store = |id: &str, name: Option<&str>, path: &str| StoreApp {
+            id: id.into(),
+            family: format!("{id}_8wekyb3d8bbwe"),
+            full: format!("{id}_1.0_x64__8wekyb3d8bbwe"),
+            name: name.map(str::to_string),
+            publisher: None,
+            path: path.into(),
+        };
+        m.store = vec![
+            store("Studio.Dessin", Some("Dessin"), r"C:\Program Files\WindowsApps\Studio.Dessin_1.0_x64__8wekyb3d8bbwe"),
+            store("Studio.SansNom", None, r"C:\Program Files\WindowsApps\Studio.SansNom_1.0_x64__8wekyb3d8bbwe"),
+            store("Studio.Rallye", Some("Rallye Été"), r"C:\XboxGames\Rallye Été\Content"),
+            store("Microsoft.WindowsStore", Some("Microsoft Store"), r"C:\Program Files\WindowsApps\x"),
+            store("Microsoft.HEIFImageExtension", Some("HEIF"), r"C:\Program Files\WindowsApps\y"),
+            store("Studio.Systeme", Some("Système"), r"C:\Windows\SystemApps\z"),
+        ];
+        m.launches = vec![Launch { target: "studio.dessin_8wekyb3d8bbwe!app".into(), at: 42 }, Launch { target: "studio.dessinateur_8wekyb3d8bbwe!app".into(), at: 99 }];
+        let apps = collect(&m, &Steam::default());
+        let seen: Vec<_> = apps.iter().map(|a| (a.name.as_str(), a.kind, a.last_used, a.location.as_deref().unwrap().rsplit('\\').next().unwrap())).collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("Dessin", Kind::Software, Some(42), "Studio.Dessin_1.0_x64__8wekyb3d8bbwe"),
+                ("SansNom", Kind::Software, None, "Studio.SansNom_1.0_x64__8wekyb3d8bbwe"),
+                ("Rallye Été", Kind::Game, None, "Rallye Été"),
+            ]
+        );
+        assert!(apps.iter().all(|a| a.way == Way::Store));
     }
 }

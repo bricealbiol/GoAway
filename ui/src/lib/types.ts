@@ -26,7 +26,7 @@ export interface AppInfo {
   lastUsed: number | null;
   useFrom: "running" | "steam" | "windows" | "unknown";
   /** Qui la désinstalle. Absent des anciens rapports. */
-  way?: "windows" | "steam" | "epic" | "xbox" | "none";
+  way?: "windows" | "steam" | "epic" | "xbox" | "store" | "none";
 }
 
 /** Ce qu'une application désinstallée a laissé. */

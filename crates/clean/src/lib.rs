@@ -8,7 +8,7 @@
 //! - la date de chaque fichier est revérifiée au moment de le supprimer ;
 //! - un fichier ouvert par un programme est laissé, et un lien n'est jamais suivi.
 
-mod bin;
+pub mod bin;
 #[cfg(windows)]
 pub mod launch;
 #[cfg(windows)]

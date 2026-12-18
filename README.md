@@ -2,13 +2,14 @@
 
 Montre ce qui remplit un disque Windows : jeux, applications, caches, fichiers. Dit ce qui a grossi depuis la dernière fois, et ce qui pourrait partir.
 
-Supprime les fichiers temporaires et les caches choisis, désinstalle les applications et cherche ce qu'elles laissent. Toujours après confirmation. N'envoie rien sur Internet.
+Supprime les fichiers temporaires et les caches choisis, désinstalle les applications et cherche ce qu'elles laissent. Toujours après confirmation. Vos fichiers ne quittent pas le PC : GoAway contacte seulement GitHub, au démarrage, pour savoir si une version plus récente existe.
 
 ## Installer
 
-1. Onglet **Actions** de ce dépôt, puis la dernière ligne marquée d'une coche verte.
-2. En bas de la page, télécharger **GoAway-installateur** et l'extraire.
-3. Lancer le fichier `.exe`. L'installateur n'est pas signé : Windows affiche un avertissement au premier lancement. Choisir « Informations complémentaires », puis « Exécuter quand même ».
+1. Télécharger [GoAway-installateur.exe](https://github.com/bricealbiol/GoAway/releases/latest/download/GoAway-installateur.exe).
+2. Le lancer. Les versions suivantes s'installent ensuite depuis GoAway, en un clic.
+
+L'installateur n'est pas signé : Windows affiche un avertissement au premier lancement. Choisir « Informations complémentaires », puis « Exécuter quand même ».
 
 ## Comment les chiffres sont calculés
 
@@ -30,13 +31,13 @@ La suppression est **définitive**, sans passer par la corbeille. Elle concerne 
 | Navigateurs, Discord, Slack, VS Code | images et pages en réserve, si le programme est fermé |
 | Rapports de plantage | tous |
 
-Un fichier ouvert par un programme reste en place, et un lien n'est jamais suivi. La corbeille, les vieux téléchargements, Windows.old et Windows Update sont montrés, jamais supprimés.
+Un fichier ouvert par un programme reste en place, et un lien n'est jamais suivi. Les vieux téléchargements, Windows.old et Windows Update sont montrés, jamais supprimés. La corbeille n'est vidée que si on le demande, et seulement celle du disque analysé.
 
 Tout le code qui supprime est dans `crates/clean`.
 
 ## Comment se passe une désinstallation
 
-1. GoAway ouvre le programme de désinstallation prévu par l'application, ou Steam, ou Epic Games.
+1. GoAway ouvre le programme de désinstallation prévu par l'application, ou Steam, ou Epic Games. Une application du Microsoft Store est retirée par Windows, avec ses données.
 2. Une fois l'application partie, il cherche ce qu'elle a laissé : dossier d'installation, données dans AppData et ProgramData, raccourcis, réglages du compte dans le registre, démarrage avec Windows.
 3. Les restes dont le nom correspond exactement sont cochés. Ce qui ressemble à des sauvegardes, ou dont le nom est seulement proche, est montré sans être coché.
 4. Les fichiers choisis vont à la corbeille. Les clés de registre sont d'abord copiées dans `%LOCALAPPDATA%\fr.goaway.desktop\registre`.
@@ -45,10 +46,17 @@ Pas encore cherchés : les services, les tâches planifiées et le registre comm
 
 ## Ce qui manque encore
 
-- Les applications du Microsoft Store sont comptées dans « Autres programmes ».
 - Les dossiers protégés (points de restauration, autres comptes) sont comptés dans « Windows ».
 - L'analyse rapide, qui lit directement l'index du disque et demande les droits administrateur.
-- La désinstallation des applications du Microsoft Store.
+- Le nettoyage de Windows Update et les restes communs à tout le PC, qui demandent les droits administrateur.
+
+## Publier une version
+
+1. Changer `version` dans `Cargo.toml` et `package.json`.
+2. Écrire ce qui change dans `NOUVEAUTES.md`, sous un titre portant ce numéro.
+3. Envoyer sur `main`. Si tous les essais passent, GitHub publie la version, et les GoAway installés la proposent.
+
+Pour être proposée, une version doit être signée : la clé privée est dans le secret `TAURI_SIGNING_PRIVATE_KEY` du dépôt. Si elle est perdue, il faut en créer une autre et réinstaller GoAway à la main.
 
 ## Organisation
 

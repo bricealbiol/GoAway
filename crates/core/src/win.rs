@@ -190,6 +190,7 @@ impl Machine {
             folders,
             steam: steam(),
             apps: installed(),
+            store: crate::store::installed(),
             launches: launch_history(),
             running: running(),
             now: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0),

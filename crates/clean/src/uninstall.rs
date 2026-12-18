@@ -20,6 +20,8 @@ pub enum Launch {
         path: String,
         args: String,
     },
+    /// Application du Store, retirée par Windows sans ouvrir de fenêtre.
+    Package(String),
 }
 
 /// Comment désinstaller cette application. `exists` dit si un fichier existe.
@@ -28,6 +30,7 @@ pub fn launch(app: &App, exists: impl Fn(&str) -> bool) -> Option<Launch> {
         Way::Steam => Some(Launch::Link(format!("steam://uninstall/{}", app.steam_id?))),
         Way::Epic => Some(Launch::Link("com.epicgames.launcher://".into())),
         Way::Xbox => Some(Launch::Link("ms-settings:appsfeatures".into())),
+        Way::Store => Some(Launch::Package(app.store.as_ref()?.full.clone())),
         Way::Windows => split_command(app.uninstall.as_deref()?, exists),
         Way::None => None,
     }
