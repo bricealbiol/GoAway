@@ -24,43 +24,40 @@ pub fn firewall_program(rule: &str) -> Option<&str> {
     rule.split('|').find_map(|p| p.strip_prefix("App="))
 }
 
-/// Commandes d'une tâche planifiée, telles que Windows les range dans le registre.
-pub fn task_commands(data: &[u8]) -> Vec<String> {
-    /// Marque d'une action qui lance un programme.
-    const RUN: u16 = 0x6666;
-    struct Reader<'a>(&'a [u8]);
-    impl Reader<'_> {
-        fn short(&mut self) -> Option<u16> {
-            let (n, rest) = self.0.split_first_chunk::<2>()?;
-            self.0 = rest;
-            Some(u16::from_le_bytes(*n))
-        }
-        /// Longueur en octets, puis texte.
-        fn text(&mut self) -> Option<String> {
-            let (n, rest) = self.0.split_first_chunk::<4>()?;
-            let (text, rest) = rest.split_at_checked(u32::from_le_bytes(*n) as usize)?;
-            self.0 = rest;
-            Some(String::from_utf16_lossy(&text.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()))
+/// Programmes lancés par une tâche planifiée, d'après sa description XML. Vide si elle fait
+/// aussi autre chose que lancer des programmes.
+pub fn task_commands(xml: &str) -> Vec<String> {
+    if ["<ComHandler", "<SendEmail", "<ShowMessage"].iter().any(|other| xml.contains(other)) {
+        return vec![];
+    }
+    let plain = |t: &str| t.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    xml.split("<Command>").skip(1).filter_map(|rest| Some(plain(rest.split_once("</Command>")?.0.trim()))).collect()
+}
+
+/// Une clé de registre à copier : son chemin complet, et ses valeurs (nom, type, contenu).
+pub type KeyCopy = (String, Vec<(String, u32, Vec<u8>)>);
+
+/// Écrit des clés comme le fait l'Éditeur du registre : un double-clic sur ce fichier les
+/// remet en place.
+pub fn reg_file(keys: &[KeyCopy]) -> String {
+    const BINARY: u32 = 3;
+    const DWORD: u32 = 4;
+    let mut out = String::from("Windows Registry Editor Version 5.00\r\n");
+    for (path, values) in keys {
+        out += &format!("\r\n[{path}]\r\n");
+        for (name, kind, data) in values {
+            let name = if name.is_empty() { "@".to_string() } else { format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\"")) };
+            let value = match (*kind, data.as_slice()) {
+                (DWORD, &[a, b, c, d]) => format!("dword:{:08x}", u32::from_le_bytes([a, b, c, d])),
+                (kind, data) => {
+                    let head = if kind == BINARY { "hex:".to_string() } else { format!("hex({kind:x}):") };
+                    let lines: Vec<String> = data.chunks(25).map(|l| l.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(",")).collect();
+                    head + &lines.join(",\\\r\n  ")
+                }
+            };
+            out += &format!("{name}={value}\r\n");
         }
     }
-    let mut out = Vec::new();
-    let mut r = Reader(data);
-    let mut read = || {
-        let version = r.short()?;
-        if version >= 2 {
-            r.text()?;
-        }
-        while r.short()? == RUN {
-            let (_id, command, _arguments, _folder) = (r.text()?, r.text()?, r.text()?, r.text()?);
-            out.push(command);
-            if version >= 3 {
-                r.short()?;
-            }
-        }
-        Some(())
-    };
-    // Une autre sorte d'action arrête la lecture : on garde ce qui la précède.
-    let _ = read();
     out
 }
 
@@ -115,20 +112,28 @@ mod tests {
 
     #[test]
     fn lit_les_actions_d_une_tache() {
-        let text = |s: &str| {
-            let t: Vec<u8> = s.encode_utf16().flat_map(u16::to_le_bytes).collect();
-            [(t.len() as u32).to_le_bytes().to_vec(), t].concat()
-        };
-        let run = |c: &str| [0x6666u16.to_le_bytes().to_vec(), text(""), text(c), text("-a"), text(""), 0u16.to_le_bytes().to_vec()].concat();
-        let start = [3u16.to_le_bytes().to_vec(), text("Author")].concat();
-        let two = [start.clone(), run(r"C:\Été\maj.exe"), run("b.exe")].concat();
-        assert_eq!(task_commands(&two), vec![r"C:\Été\maj.exe", "b.exe"]);
-        // Une action d'une autre sorte, des données coupées ou absentes : rien d'inventé.
-        assert!(task_commands(&[start, 0x7777u16.to_le_bytes().to_vec()].concat()).is_empty());
-        for end in 0..two.len() {
-            assert!(task_commands(&two[..end]).len() <= 2);
-        }
-        assert!(task_commands(&[3, 0, 255, 255, 255, 255]).is_empty());
+        let exec = |c: &str| format!("<Exec><Command>{c}</Command><Arguments>-a</Arguments></Exec>");
+        let task = |actions: &str| format!("<?xml version=\"1.0\"?><Task><Actions Context=\"Author\">{actions}</Actions></Task>");
+        let two = task(&[exec(r"C:\Été &amp; Co\maj.exe"), exec("&quot;b.exe&quot;")].concat());
+        assert_eq!(task_commands(&two), vec![r"C:\Été & Co\maj.exe", "\"b.exe\""]);
+        // Elle fait aussi autre chose, ou le texte est coupé : on n'en conclut rien.
+        assert!(task_commands(&task(&[exec("a.exe"), "<ComHandler><ClassId>{1}</ClassId></ComHandler>".into()].concat())).is_empty());
+        assert!(task_commands("<Exec><Command>a.exe").is_empty());
+    }
+
+    #[test]
+    fn ecrit_un_fichier_reg() {
+        let long: Vec<u8> = (0..30).collect();
+        let keys = [
+            (
+                r"HKEY_LOCAL_MACHINE\SOFTWARE\Jeu".to_string(),
+                vec![(String::new(), 1, vec![0x61, 0, 0, 0]), (r#"un "nom"\"#.to_string(), 4, vec![1, 0, 0, 0x80]), ("b".to_string(), 3, long)],
+            ),
+            (r"HKEY_LOCAL_MACHINE\SOFTWARE\Jeu\Vide".to_string(), vec![]),
+        ];
+        let text = reg_file(&keys);
+        let wanted = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Jeu]\r\n@=hex(1):61,00,00,00\r\n\"un \\\"nom\\\"\\\\\"=dword:80000001\r\n\"b\"=hex:00,01,02,03,04,05,06,07,08,09,0a,0b,0c,0d,0e,0f,10,11,12,13,14,15,16,17,18,\\\r\n  19,1a,1b,1c,1d\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Jeu\\Vide]\r\n";
+        assert_eq!(text, wanted);
     }
 
     #[test]

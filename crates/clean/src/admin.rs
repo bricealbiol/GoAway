@@ -91,7 +91,7 @@ pub fn discard(gone: &App, chosen: &[Leftover], backup: &Path, window: isize, ou
         if let Reply::Keep(path, text) = early {
             let name: String = path.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
             // L'écriture d'origine, pour que `schtasks /create /xml` puisse la relire.
-            let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let bytes: Vec<u8> = std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect();
             let _ = std::fs::create_dir_all(backup).and_then(|()| std::fs::write(backup.join(format!("tâche{name}.xml")), bytes));
         }
     };
@@ -152,7 +152,7 @@ fn receive<T: serde::de::DeserializeOwned>(from: &mut BufReader<File>) -> Option
     serde_json::from_str(&line).ok()
 }
 
-fn elevated() -> bool {
+pub fn elevated() -> bool {
     // SAFETY: le jeton est refermé, et la taille donnée est celle de la structure.
     unsafe {
         let mut token = std::ptr::null_mut();

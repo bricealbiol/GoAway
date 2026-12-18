@@ -4,7 +4,7 @@
 //! que la personne a choisi ; il refait toute la recherche, et n'enlève que ce qu'il
 //! retrouve lui-même.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use goaway_core::apps::read_steam;
 use goaway_core::key::{inside, path_key};
@@ -18,6 +18,7 @@ use winreg::RegKey;
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE};
 
 use crate::system::{Gone, tools};
+use crate::tasks;
 use crate::uninstall::{Target, disposable, leftovers};
 
 fn wide(s: &str) -> Vec<u16> {
@@ -54,13 +55,20 @@ pub fn remove(gone: &Gone, wanted: &[Target], keep: &mut dyn FnMut(String, Strin
     let Ok(m) = Machine::read(windows.ancestors().last().unwrap_or(&windows)) else { return vec![] };
     let steam = m.steam.as_deref().map(read_steam).unwrap_or_default();
     let profile = path_key(&m.profile);
-    let found = leftovers(&m, &steam, &gone.app()).into_iter().map(|l| l.target);
+    let found: Vec<Target> = leftovers(&m, &steam, &gone.app()).into_iter().map(|l| l.target).collect();
     // Ce qui est dans le profil n'a pas besoin de nous.
     let ours = |t: &Target| match t {
         Target::Path(p) => !inside(&path_key(p), &profile),
         t => t.machine(),
     };
-    found.filter(|t| ours(t) && wanted.contains(t)).filter(|t| remove_one(&m, t, keep)).collect()
+    let mut removed: Vec<Target> = found.iter().filter(|t| ours(t) && wanted.contains(t)).filter(|t| remove_one(&m, t, keep)).cloned().collect();
+    if wanted.contains(&Target::HiddenTasks) {
+        let hidden = found.iter().filter(|t| matches!(t, Target::Task(_)) && !wanted.contains(t));
+        if hidden.filter(|t| !remove_one(&m, t, keep)).count() == 0 {
+            removed.push(Target::HiddenTasks);
+        }
+    }
+    removed
 }
 
 fn remove_one(m: &Machine, target: &Target, keep: &mut dyn FnMut(String, String)) -> bool {
@@ -72,7 +80,7 @@ fn remove_one(m: &Machine, target: &Target, keep: &mut dyn FnMut(String, String)
         Target::Service(name) => remove_service(name),
         Target::Task(path) => remove_task(path, keep),
         Target::Firewall(programs) => programs.iter().filter(|p| !remove_rules(p)).count() == 0,
-        Target::Key(_) | Target::Startup(_) => false,
+        Target::Key(_) | Target::Startup(_) | Target::HiddenTasks => false,
     }
 }
 
@@ -93,21 +101,11 @@ fn remove_service(name: &str) -> bool {
     }
 }
 
-/// Fichier où Windows range une tâche : « \Studio\Mise à jour ».
-fn task_file(path: &str) -> Option<PathBuf> {
-    let relative = Path::new(path.trim_start_matches('\\'));
-    let simple = relative.components().all(|c| matches!(c, Component::Normal(_))) && relative.components().count() > 0;
-    simple.then(|| tools::windows().join(r"System32\Tasks").join(relative))
-}
-
 fn remove_task(path: &str, keep: &mut dyn FnMut(String, String)) -> bool {
-    let Some(file) = task_file(path) else { return false };
     // Sans copie, on n'enlève rien.
-    let Ok(data) = std::fs::read(&file) else { return false };
-    let text = String::from_utf16_lossy(&data.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>());
-    keep(path.to_string(), text);
-    let _ = tools::run(tools::command("schtasks.exe").args(["/Delete", "/F", "/TN", path]), |_| {});
-    !file.exists()
+    let Some(task) = tasks::all().into_iter().find(|t| t.path == path) else { return false };
+    keep(task.path, task.xml);
+    tasks::remove(path)
 }
 
 fn remove_rules(program: &str) -> bool {

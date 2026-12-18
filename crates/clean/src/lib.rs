@@ -21,6 +21,8 @@ mod remove;
 #[cfg(windows)]
 mod shell;
 pub mod system;
+#[cfg(windows)]
+mod tasks;
 pub mod traces;
 pub mod uninstall;
 

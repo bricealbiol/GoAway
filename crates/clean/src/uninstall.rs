@@ -91,6 +91,8 @@ pub enum Target {
     Service(String),
     /// Chemin d'une tâche planifiée : « \Studio\Mise à jour ».
     Task(String),
+    /// Tâches planifiées que ce compte ne peut pas voir.
+    HiddenTasks,
     /// Programmes dont les règles du pare-feu ne servent plus.
     Firewall(Vec<String>),
 }

@@ -4,9 +4,7 @@
 //! seulement lus ici : c'est [`crate::protected`] qui les enlève.
 
 use std::collections::BTreeMap;
-use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
 
 use goaway_core::apps::{App, Kind};
 use goaway_core::key::{inside, inside_or_same, key};
@@ -14,18 +12,17 @@ use goaway_core::names::{self, Match, Names};
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE};
 use winreg::{HKEY, RegKey};
 
-use crate::traces::{firewall_program, missing, programs, system_key, task_commands};
+use crate::tasks;
+use crate::traces::{KeyCopy, firewall_program, missing, programs, reg_file, system_key, task_commands};
 use crate::uninstall::{Leftover, Target, exists};
 
 const SOFTWARE: &str = "Software";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Les deux moitiés du registre commun : programmes 64 bits, puis 32 bits.
 const MACHINE: [&str; 2] = ["SOFTWARE", r"SOFTWARE\WOW6432Node"];
 const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
 pub const FIREWALL: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
-const TASKS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks";
 
 fn open(hive: HKEY, path: &str) -> Option<RegKey> {
     RegKey::predef(hive).open_subkey(path).ok()
@@ -83,6 +80,11 @@ pub fn leftovers(wanted: &Names, others: &[App], gone: &App) -> Vec<Leftover> {
     if !others.iter().any(|o| o.key.as_deref().is_some_and(|k| inside_or_same(k, dir))) {
         out.extend(machine(dir));
     }
+    // Sans droits, Windows ne montre que les tâches de ce compte. Puisqu'une autorisation
+    // sera demandée de toute façon, autant regarder les autres à ce moment-là.
+    if out.iter().any(|l| l.admin) && !crate::admin::elevated() {
+        out.push(line("Autres tâches planifiées de l’application, s’il y en a".into(), true, "Windows ne les montre pas sans autorisation", Target::HiddenTasks));
+    }
     out
 }
 
@@ -101,12 +103,10 @@ fn machine(dir: &str) -> Vec<Leftover> {
             out.push(line(format!("Service : {label}"), true, GONE, Target::Service(name)));
         }
     }
-    for id in subkeys(HKEY_LOCAL_MACHINE, TASKS) {
-        let Some(k) = open(HKEY_LOCAL_MACHINE, &format!(r"{TASKS}\{id}")) else { continue };
-        let (Ok(path), Ok(actions)) = (k.get_value::<String, _>("Path"), k.get_raw_value("Actions")) else { continue };
-        let commands = task_commands(&actions.bytes);
-        if !commands.is_empty() && commands.iter().all(|c| left(c).is_some()) && !key(&path).starts_with("/microsoft/") {
-            out.push(line(format!("Tâche planifiée : {}", path.trim_start_matches('\\')), true, GONE, Target::Task(path)));
+    for t in tasks::all() {
+        let commands = task_commands(&t.xml);
+        if !commands.is_empty() && commands.iter().all(|c| left(c).is_some()) && !key(&t.path).starts_with("/microsoft/") {
+            out.push(line(format!("Tâche planifiée : {}", t.path.trim_start_matches('\\')), true, GONE, Target::Task(t.path)));
         }
     }
     let mut rules: BTreeMap<String, String> = BTreeMap::new();
@@ -126,34 +126,50 @@ fn machine(dir: &str) -> Vec<Leftover> {
                 out.push(line(format!("Démarrage avec Windows : {name}"), true, GONE, Target::MachineValue(run.clone(), name)));
             }
         }
-        let paths = format!(r"{base}\Microsoft\Windows\CurrentVersion\App Paths");
-        for name in subkeys(HKEY_LOCAL_MACHINE, &paths) {
-            let k = format!(r"{paths}\{name}");
-            // La valeur est un chemin, souvent sans guillemets.
-            let program = open(HKEY_LOCAL_MACHINE, &k).and_then(|k| k.get_value::<String, _>("").ok());
-            if program.is_some_and(|p| left(&format!("\"{}\"", p.trim().trim_matches('"'))).is_some()) {
-                out.push(line(format!("Commande enregistrée : {name}"), true, GONE, Target::MachineKey(k)));
-            }
+    }
+    // Cette liste est la même pour les programmes 32 et 64 bits.
+    const PATHS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
+    for name in subkeys(HKEY_LOCAL_MACHINE, PATHS) {
+        let k = format!(r"{PATHS}\{name}");
+        // La valeur est un chemin, souvent sans guillemets.
+        let program = open(HKEY_LOCAL_MACHINE, &k).and_then(|k| k.get_value::<String, _>("").ok());
+        if program.is_some_and(|p| left(&format!("\"{}\"", p.trim().trim_matches('"'))).is_some()) {
+            out.push(line(format!("Commande enregistrée : {name}"), true, GONE, Target::MachineKey(k)));
         }
     }
     out
 }
 
+/// Lit une clé et tout ce qu'elle contient. Échoue si une partie est illisible : une copie
+/// incomplète ne protège de rien.
+fn copy(key: &RegKey, path: &str, out: &mut Vec<KeyCopy>) -> std::io::Result<()> {
+    let values = key.enum_values().map(|v| v.map(|(name, v)| (name, v.vtype.clone() as u32, v.bytes.to_vec()))).collect::<Result<_, _>>()?;
+    out.push((path.to_string(), values));
+    for name in key.enum_keys() {
+        let name = name?;
+        copy(&key.open_subkey(&name)?, &format!(r"{path}\{name}"), out)?;
+    }
+    Ok(())
+}
+
 /// Enregistre une clé dans un fichier .reg : un double-clic dessus la remet en place.
-fn save(path: &str, backup: &Path) -> bool {
-    let safe: String = path.trim_start_matches(r"HKCU\").chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
-    if std::fs::create_dir_all(backup).is_err() {
+/// `reg.exe` refuse de copier le registre commun sans droits ; le lire suffit pourtant.
+fn save(hive: HKEY, path: &str, backup: &Path) -> bool {
+    let root = if hive == HKEY_CURRENT_USER { "HKEY_CURRENT_USER" } else { "HKEY_LOCAL_MACHINE" };
+    let mut keys = Vec::new();
+    if open(hive, path).is_none_or(|k| copy(&k, &format!(r"{root}\{path}"), &mut keys).is_err()) {
         return false;
     }
-    let file = backup.join(format!("{safe}.reg"));
-    let done = Command::new("reg.exe").args(["export", path]).arg(&file).arg("/y").creation_flags(CREATE_NO_WINDOW).output();
-    done.is_ok_and(|o| o.status.success()) && file.is_file()
+    let safe: String = path.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+    let name = if hive == HKEY_CURRENT_USER { safe } else { format!("tout le PC {safe}") };
+    let text: Vec<u8> = std::iter::once(0xFEFF).chain(reg_file(&keys).encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    std::fs::create_dir_all(backup).and_then(|()| std::fs::write(backup.join(format!("{name}.reg")), text)).is_ok()
 }
 
 /// Copie ce qu'une trace commune à tout le PC contient dans le registre, avant de demander
 /// au GoAway administrateur de l'enlever. Une tâche planifiée est copiée par lui.
 pub fn save_machine(target: &Target, backup: &Path) -> bool {
-    let copy = |k: &str| save(&format!(r"HKLM\{k}"), backup);
+    let copy = |k: &str| save(HKEY_LOCAL_MACHINE, k, backup);
     match target {
         Target::MachineKey(k) | Target::MachineValue(k, _) => copy(k),
         Target::Service(name) => copy(&format!(r"{SERVICES}\{name}")),
@@ -170,9 +186,46 @@ pub fn remove_key(name: &str, backup: &Path) -> bool {
         return false;
     }
     let path = format!(r"{SOFTWARE}\{name}");
-    save(&format!(r"HKCU\{path}"), backup) && RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&path).is_ok()
+    save(HKEY_CURRENT_USER, &path, backup) && RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&path).is_ok()
 }
 
 pub fn remove_startup(name: &str, backup: &Path) -> bool {
-    save(&format!(r"HKCU\{RUN}"), backup) && RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN, KEY_READ | KEY_SET_VALUE).and_then(|k| k.delete_value(name)).is_ok()
+    save(HKEY_CURRENT_USER, RUN, backup) && RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN, KEY_READ | KEY_SET_VALUE).and_then(|k| k.delete_value(name)).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Une copie n'a d'intérêt que si Windows sait la relire.
+    #[test]
+    fn une_cle_copiee_se_remet_en_place() {
+        const KEY: &str = r"Software\GoAway essai de copie";
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        let _ = user.delete_subkey_all(KEY);
+        let (k, _) = user.create_subkey(KEY).unwrap();
+        k.set_value("", &"par défaut").unwrap();
+        k.set_value(r#"un "nom" \ spécial"#, &"été ; C:\\x").unwrap();
+        k.set_value("nombre", &0x8000_0001u32).unwrap();
+        k.set_value("grand", &u64::MAX).unwrap();
+        k.set_value("liste", &vec!["a", "b"]).unwrap();
+        k.set_raw_value("long", &winreg::RegValue { bytes: (0..=255).collect::<Vec<u8>>().into(), vtype: winreg::enums::REG_BINARY }).unwrap();
+        user.create_subkey(format!(r"{KEY}\Dessous\Vide")).unwrap();
+        let read = || {
+            let mut out = Vec::new();
+            copy(&user.open_subkey(KEY).unwrap(), KEY, &mut out).unwrap();
+            out
+        };
+        let before = read();
+        assert_eq!((before.len(), before[0].1.len()), (3, 6));
+
+        let t = tempfile::tempdir().unwrap();
+        assert!(save(HKEY_CURRENT_USER, KEY, t.path()));
+        user.delete_subkey_all(KEY).unwrap();
+        let file = std::fs::read_dir(t.path()).unwrap().next().unwrap().unwrap().path();
+        assert!(std::process::Command::new("reg.exe").arg("import").arg(&file).status().unwrap().success());
+        assert_eq!(read(), before);
+        user.delete_subkey_all(KEY).unwrap();
+        assert!(!save(HKEY_CURRENT_USER, KEY, t.path()));
+    }
 }
