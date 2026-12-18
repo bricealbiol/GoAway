@@ -41,7 +41,7 @@ async function connect() {
   throw new Error("La fenêtre de GoAway ne s'est pas ouverte.");
 }
 const helpers = () => Number(spawnSync("pwsh", ["-NoProfile", "-Command", "@(Get-CimInstance Win32_Process -Filter \"Name='goaway.exe'\" | Where-Object CommandLine -match 'nettoyer-windows').Count"], { encoding: "utf8" }).stdout.trim());
-const drivers = () => readdirSync(`${W}\\System32\\DriverStore\\FileRepository`).filter((n) => n.startsWith("ecran-essai.inf_")).length;
+const drivers = () => readdirSync(`${W}\\System32\\DriverStore\\FileRepository`).filter((n) => n.startsWith("ecran-essai.inf_") && !n.endsWith(".ini")).length;
 
 let failed = false;
 try {
