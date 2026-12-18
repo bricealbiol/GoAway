@@ -1,0 +1,29 @@
+name: Vraie mise a jour
+on:
+  push:
+    branches: [diagnostic]
+permissions:
+  contents: read
+jobs:
+  essai:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm i --no-save --ignore-scripts playwright-core
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Sans jeton : comme quelqu'un qui n'a pas de compte GitHub.
+          Invoke-WebRequest https://github.com/bricealbiol/GoAway/releases/latest/download/GoAway-installateur.exe -OutFile derniere.exe
+          "Derniere version, sans compte : $((Get-Item derniere.exe).Length) octets"
+          (Invoke-WebRequest https://github.com/bricealbiol/GoAway/releases/latest/download/latest.json).Content
+          Invoke-WebRequest https://github.com/bricealbiol/GoAway/releases/download/v0.4.0/GoAway-installateur.exe -OutFile ancienne.exe
+          $key = 'HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          foreach ($name in 'goaway.exe', '*') { reg add $key /v $name /d '--remote-debugging-port=9222' /f | Out-Null }
+          Start-Process .\ancienne.exe /S -Wait
+          node essais/publiee.mjs "$env:LOCALAPPDATA\GoAway\goaway.exe" 0.4.1
+          exit $LASTEXITCODE
