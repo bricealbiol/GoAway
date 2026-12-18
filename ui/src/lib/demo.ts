@@ -83,10 +83,12 @@ const report: Report = {
 };
 
 const leftovers: Leftover[] = [
-  { id: 0, path: "C:\\Users\\lea\\AppData\\Roaming\\Discord\\app", bytes: 1.4 * GO, sure: true, why: "Données de l’application" },
-  { id: 1, path: "C:\\Users\\lea\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Discord.lnk", bytes: 2000, sure: true, why: "Raccourci" },
-  { id: 2, path: "HKEY_CURRENT_USER\\Software\\Discord", bytes: 0, sure: true, why: "Réglages dans le registre" },
-  { id: 3, path: "C:\\Users\\lea\\AppData\\Roaming\\Discord\\UserData", bytes: 0.4 * GO, sure: false, why: "Contient sans doute des sauvegardes ou des réglages" },
+  { id: 0, path: "C:\\Users\\lea\\AppData\\Roaming\\Discord\\app", bytes: 1.4 * GO, sure: true, admin: false, why: "Données de l’application" },
+  { id: 1, path: "C:\\Users\\lea\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Discord.lnk", bytes: 2000, sure: true, admin: false, why: "Raccourci" },
+  { id: 2, path: "HKEY_CURRENT_USER\\Software\\Discord", bytes: 0, sure: true, admin: false, why: "Réglages dans le registre" },
+  { id: 4, path: "Service : Mise à jour de Discord", bytes: 0, sure: true, admin: true, why: "Son programme n’existe plus" },
+  { id: 5, path: "Pare-feu : règles pour Discord.exe et un autre", bytes: 0, sure: true, admin: true, why: "Son programme n’existe plus" },
+  { id: 3, path: "C:\\Users\\lea\\AppData\\Roaming\\Discord\\UserData", bytes: 0.4 * GO, sure: false, admin: false, why: "Contient sans doute des sauvegardes ou des réglages" },
 ];
 let removing = "";
 let asked = 0;
@@ -96,7 +98,7 @@ function removed(id: string, bytes: number, ids: number[]): Removed {
   return {
     report: { ...report, free: free + gone, items: items.filter(without), apps: apps.filter((a) => a.id !== id) },
     freed: bytes,
-    binned: { bytes: leftovers.filter((l) => ids.includes(l.id)).reduce((t, l) => t + l.bytes, 0), count: ids.length, failed: [] },
+    binned: { bytes: leftovers.filter((l) => ids.includes(l.id)).reduce((t, l) => t + l.bytes, 0), count: ids.length, failed: params.has("sans-droits") ? leftovers.filter((l) => l.admin).map((l) => l.path) : [], note: params.has("sans-droits") ? "Sans votre autorisation, GoAway ne touche pas à Windows." : null },
   };
 }
 
@@ -146,7 +148,7 @@ export async function call(command: string, args?: Record<string, unknown>): Pro
   }
   if (command === "empty_bin") {
     const without = { ...report, free: free + 1.8 * GO, caches: caches.filter((c) => c.id !== "corbeille"), items: items.filter((i) => i.id !== "cache:corbeille") };
-    return { report: without, freed: 1.8 * GO, binned: { bytes: 0, count: 0, failed: [] } } satisfies Removed;
+    return { report: without, freed: 1.8 * GO, binned: { bytes: 0, count: 0, failed: [], note: null } } satisfies Removed;
   }
   if (command === "look_windows" || command === "clean_windows") {
     if (params.has("refus")) throw "Sans votre autorisation, GoAway ne peut pas regarder dans Windows.";

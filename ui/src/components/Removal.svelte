@@ -29,6 +29,7 @@
   const sure = $derived(list.filter((l) => l.sure));
   const check = $derived(list.filter((l) => !l.sure));
   const chosen = $derived(list.filter((l) => picked[l.id]));
+  const admin = $derived(chosen.filter((l) => l.admin).length);
   const weight = $derived(chosen.reduce((t, l) => t + l.bytes, 0));
 
   const guide = $derived(
@@ -116,7 +117,7 @@
   {#each items as l (l.id)}
     <label class="item">
       <input type="checkbox" checked={picked[l.id]} onchange={(e) => (picked[l.id] = e.currentTarget.checked)} />
-      <span class="path">{l.path}<span class="small">{l.why}</span></span>
+      <span class="path">{l.path}<span class="small">{l.why}{l.admin ? ", autorisation demandée" : ""}</span></span>
       <span class="num muted">{l.bytes ? size(l.bytes) : ""}</span>
     </label>
   {/each}
@@ -151,7 +152,7 @@
       {#if stuck}<button class="btn primary" onclick={() => { step = "ask"; void start(); }}>Relancer</button>{/if}
     </div>
   {:else if step === "search" || step === "work"}
-    <h2 id="titre">{step === "search" ? "Recherche des restes" : "Déplacement vers la corbeille"}</h2>
+    <h2 id="titre">{step === "search" ? "Recherche des restes" : "Suppression des restes"}</h2>
     <div class="wait" role="status" aria-label="En cours"><span></span></div>
   {:else if step === "choose"}
     <h2 id="titre">Ce que {name} a laissé</h2>
@@ -162,11 +163,12 @@
         {@render rows(check)}
       {/if}
     </div>
-    <p class="muted small">Tout va à la corbeille. Les réglages du registre sont d’abord copiés dans le dossier de GoAway.</p>
+    <p class="muted small">Les dossiers et les fichiers vont à la corbeille. Le reste est d’abord copié dans le dossier de GoAway.</p>
+    {#if admin}<p class="small">Windows vous demandera l’autorisation, une seule fois, pour {admin > 1 ? `${admin} éléments` : "un élément"}.</p>{/if}
     {#if failed}<p class="failed" role="alert">{failed}</p>{/if}
     <div class="buttons">
       <button class="btn" onclick={() => close()}>Tout garder</button>
-      <button class="btn danger" disabled={!chosen.length} onclick={() => attempt(() => finish(chosen.map((l) => l.id)), "choose")}>{weight > 0 ? `Mettre ${size(weight)} à la corbeille` : "Mettre à la corbeille"}</button>
+      <button class="btn danger" disabled={!chosen.length} onclick={() => attempt(() => finish(chosen.map((l) => l.id)), "choose")}>{weight > 0 ? `Supprimer, dont ${size(weight)} à la corbeille` : "Supprimer"}</button>
     </div>
   {:else if result}
     <h2 id="titre">{app ? "Désinstallation terminée" : "Dossier mis à la corbeille"}</h2>
@@ -174,7 +176,7 @@
     {#if result.binned.count > 0}<p class="muted">{result.binned.bytes > 0 ? `${size(result.binned.bytes)} sont dans la corbeille : la place sera libérée quand vous la viderez.` : "Les restes choisis sont supprimés."}</p>
     {:else if app && !list.length}<p class="muted">{name} n’a rien laissé.</p>{/if}
     {#if result.binned.failed.length}
-      <p class="failed">Windows n’a pas pu déplacer :</p>
+      <p class="failed">{result.binned.note ?? "Windows a refusé."} Toujours là :</p>
       <ul>{#each result.binned.failed as f (f)}<li class="path">{f}</li>{/each}</ul>
     {/if}
     <div class="buttons">

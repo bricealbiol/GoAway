@@ -9,7 +9,7 @@ use goaway_core::key::{inside, inside_or_same, last, parent, path_key};
 use goaway_core::list::{self, Kind as Entry, list};
 use goaway_core::machine::{Machine, UserFolder};
 use goaway_core::names::{self, Known, Match, Names};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Ce qu'il faut ouvrir pour désinstaller.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,7 +38,7 @@ pub fn launch(app: &App, exists: impl Fn(&str) -> bool) -> Option<Launch> {
 
 /// Sépare « C:\Mon appli\uninst.exe /S » en programme et options. Beaucoup
 /// d'installateurs oublient les guillemets autour d'un chemin avec des espaces.
-fn split_command(command: &str, exists: impl Fn(&str) -> bool) -> Option<Launch> {
+pub fn split_command(command: &str, exists: impl Fn(&str) -> bool) -> Option<Launch> {
     let c = command.trim();
     let (path, args) = if let Some(rest) = c.strip_prefix('"') {
         rest.split_once('"')?
@@ -69,18 +69,45 @@ pub struct Leftover {
     pub bytes: u64,
     /// Vrai : proposé d'office. Faux : à cocher soi-même.
     pub sure: bool,
+    /// Windows demandera l'autorisation pour l'enlever.
+    pub admin: bool,
     pub why: &'static str,
     #[serde(skip)]
     pub target: Target,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Target {
     Path(PathBuf),
     /// Clé de `HKEY_CURRENT_USER\Software`.
     Key(String),
     /// Démarrage avec Windows : nom de la valeur dans la clé « Run ».
     Startup(String),
+    /// Clé de `HKEY_LOCAL_MACHINE`.
+    MachineKey(String),
+    /// Valeur d'une clé de `HKEY_LOCAL_MACHINE` : clé, puis nom.
+    MachineValue(String, String),
+    /// Nom d'un service de Windows.
+    Service(String),
+    /// Chemin d'une tâche planifiée : « \Studio\Mise à jour ».
+    Task(String),
+    /// Programmes dont les règles du pare-feu ne servent plus.
+    Firewall(Vec<String>),
+}
+
+impl Target {
+    /// Commun à tout le PC, donc réservé aux administrateurs ?
+    pub fn machine(&self) -> bool {
+        !matches!(self, Target::Path(_) | Target::Key(_) | Target::Startup(_))
+    }
+}
+
+/// Ce compte a-t-il besoin d'une autorisation pour supprimer cet élément ?
+fn needs_admin(_path: &Path) -> bool {
+    #[cfg(windows)]
+    return crate::protected::refused(_path);
+    #[cfg(not(windows))]
+    false
 }
 
 const DATA: &str = "Données de l’application";
@@ -228,7 +255,15 @@ pub fn leftovers(m: &Machine, steam: &Steam, gone: &App) -> Vec<Leftover> {
     let mut out: Vec<Leftover> = s
         .found
         .iter()
-        .map(|(p, sure, why)| Leftover { id: 0, path: p.to_string_lossy().replace('/', "\\"), bytes: folder_size(p), sure: *sure, why, target: Target::Path(p.clone()) })
+        .map(|(p, sure, why)| Leftover {
+            id: 0,
+            path: p.to_string_lossy().replace('/', "\\"),
+            bytes: folder_size(p),
+            sure: *sure,
+            admin: needs_admin(p),
+            why,
+            target: Target::Path(p.clone()),
+        })
         .collect();
     #[cfg(windows)]
     out.extend(crate::registry::leftovers(&s.names, others, gone));
@@ -272,10 +307,13 @@ pub struct Binned {
     pub count: usize,
     /// Ce que Windows a refusé de déplacer.
     pub failed: Vec<String>,
+    /// Pourquoi les restes communs à tout le PC sont restés.
+    pub note: Option<String>,
 }
 
 /// Met les restes choisis à la corbeille. Les réglages du registre, qui ne peuvent pas y
-/// aller, sont d'abord enregistrés dans `backup`.
+/// aller, sont d'abord enregistrés dans `backup`. Ce qui demande une autorisation n'est pas
+/// concerné : voir [`crate::admin`].
 pub fn discard(m: &Machine, chosen: &[Leftover], backup: &Path, window: isize) -> Binned {
     let mut out = Binned::default();
     #[cfg(not(windows))]
@@ -287,7 +325,6 @@ pub fn discard(m: &Machine, chosen: &[Leftover], backup: &Path, window: isize) -
             Target::Key(key) => crate::registry::remove_key(key, backup),
             #[cfg(windows)]
             Target::Startup(name) => crate::registry::remove_startup(name, backup),
-            #[cfg(not(windows))]
             _ => false,
         };
         if done {

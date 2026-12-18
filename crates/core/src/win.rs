@@ -158,7 +158,8 @@ impl Machine {
         let profile = known_folder(&shell::FOLDERID_Profile).ok_or_else(|| missing("profil"))?;
         let local = known_folder(&shell::FOLDERID_LocalAppData).unwrap_or_else(|| profile.join(r"AppData\Local"));
         let windows = known_folder(&shell::FOLDERID_Windows).ok_or_else(|| missing("Windows"))?;
-        let mut program_files: Vec<PathBuf> = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(|v| env_path(v)).collect();
+        // Demandés à Windows, et non aux variables du compte, que n'importe quel programme modifie.
+        let mut program_files: Vec<PathBuf> = [&shell::FOLDERID_ProgramFiles, &shell::FOLDERID_ProgramFilesX86].into_iter().filter_map(known_folder).collect();
         program_files.dedup();
         let folders = [
             (UserFolder::Desktop, &shell::FOLDERID_Desktop),

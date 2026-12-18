@@ -48,6 +48,7 @@ powershell(`
   & $nsis /V2 essais\\programme.nsi | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'makensis a échoué' }
   Start-Process essais\\jeu-essai-setup.exe -Wait`);
+powershell(`./essais/traces.ps1 -Dir '${GAME}'`);
 writeFileSync(`${GAME}\\data.pak`, Buffer.alloc(300 * 1024 * 1024, 1));
 writeFileSync(`${GAME}\\reste.log`, Buffer.alloc(5 * 1024 * 1024, 1));
 
@@ -193,14 +194,19 @@ try {
   await page.getByText("Désinstallation terminée").waitFor({ timeout: 60_000 });
   await shot("11-fin");
   await page.getByRole("dialog").getByRole("button", { name: "Fermer" }).click();
+  const traces = JSON.parse(powershell(`./essais/traces.ps1 -Dir '${GAME}' -Voir`));
+  console.log("\nTraces dans Windows :", traces);
   const there = {
+    "traces parties": !Object.values(traces.partis).includes(true),
+    "traces des voisins gardées": !Object.values(traces.restes).includes(false),
     "jeu retiré": !existsSync(`${GAME}\\data.pak`) && !existsSync(`${GAME}\\uninst.exe`),
     "reste jeté": !existsSync(`${GAME}\\reste.log`) && !existsSync(`${ROAMING}\\install`),
     "sauvegardes gardées": existsSync(`${GAME}\\Saves\\partie.sav`) && existsSync(`${ROAMING}\\UserData\\Saves\\monde.sav`),
     "raccourci jeté": !existsSync(`${process.env.APPDATA}\\Microsoft\\Windows\\Start Menu\\Programs\\Jeu Essai Launcher.lnk`),
     "registre nettoyé": powershell("(Test-Path 'HKCU:\\Software\\Studio Essai\\Jeu Essai')") === "False",
     "autre jeu intact": powershell("(Test-Path 'HKCU:\\Software\\Studio Essai\\Autre Jeu')") === "True",
-    "copie du registre": powershell("(Get-ChildItem \"$env:LOCALAPPDATA\\fr.goaway.desktop\\registre\" -Recurse -Filter *.reg).Count") === "1",
+    "copie du registre": powershell("(Get-ChildItem \"$env:LOCALAPPDATA\\fr.goaway.desktop\\registre\" -Recurse -Filter *.reg).Count") === "7",
+    "copie de la tâche": /maj\.exe/.test(powershell("Get-ChildItem \"$env:LOCALAPPDATA\\fr.goaway.desktop\\registre\" -Recurse -Filter *.xml | Get-Content -Encoding unicode")),
     "dans la corbeille": /install/.test(powershell("(New-Object -ComObject Shell.Application).Namespace(10).Items() | ForEach-Object Name")),
   };
   console.log("\nAprès la désinstallation :", there);
